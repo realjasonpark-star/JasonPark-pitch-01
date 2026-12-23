@@ -1,4 +1,4 @@
-# JasonPark Pitch-01 — Feelghood Edition
+# JasonPark Pitch-01 — Feelghood Edition  (v1.1)
 
 **Ultra-low-latency real-time vocal pitch corrector for Windows (VST3, 64-bit).**
 100 % clean-room design and code — only public-domain DSP standards (YIN / CMND pitch
@@ -18,19 +18,39 @@ dark recessed bezels, black hex-socket screws, `Jasonpark` script + red
 | Control | Range | Default | Meaning |
 |---|---|---|---|
 | **INPUT TYPE** | Soprano · Alto·Tenor · Low Male · Instrument | Alto·Tenor | Pitch-search band (see the latency table) |
-| **KEY** | C … B (12) | C | Tonic of the scale |
+| **KEY** | C … B (12) | C | Tonic of the scale. Changing KEY or SCALE immediately rewrites the 12 note switches to that key+scale |
 | **SCALE** | Chromatic · Major · Minor · Pentatonic | Major | Scale used to quantise the detected pitch |
-| **12-note keyboard** | C … B, 12 individual Remove/Bypass switches | all on | Turns any note off as a target (e.g. disable F# to stop snapping to it). Active keys are gold/amber lit; keys that are off or outside the current scale are dark |
+| **PIANO KEYBOARD** (1 octave) | 7 white keys C D E F G A B + 5 black keys C# D# F# G# A# on top (drives note0..note11) | C Major: C D E F G A B on, black keys off | Real piano layout. Changing KEY/SCALE auto-selects that key+scale; clicking any key toggles it alone (e.g. switch F# on in C Major). Lit white key = ivory/gold glow, lit black key = amber/gold indicator; unlit = dark slate / matte black. Black keys hit-test first |
 | **A4** | 430 – 450 Hz (step 1 Hz, 0.1 Hz stored) | 440 Hz | Reference pitch for the note → Hz mapping |
-| **RETUNE SPEED** | 0 – 400 ms | 20 ms | 0 ms = hard tune (instant), larger = gentle natural correction. `0` means the correction reaches the target on the first control hop (~0.3 ms smoother) |
-| **HUMANIZE** | 0 – 100 % | 35 % | On a **sustained** note the correction is slowed down progressively (up to ×4 time constant) and its depth eased (to 74 %), so the natural breath / intonation drift is kept instead of sounding robotic. The onset of a note stays fast |
-| **FLEX / VIBRATO** | −12 … +12 dB (0 = natural) | 0 dB | Gain on the fast pitch component (the vibrato band above ~3 Hz): +12 dB = ×2 depth, −12 dB = ×0.5. The slow pitch (drift) is always corrected |
-| **FORMANT** | −4 … +4 st | 0 st | Fine formant shift (grain read-rate ×2^(st/12)) |
+| **RETUNE SPEED** | 0 – 400 ms | **50 ms** (red default mark) | 0 ms = hard tune (instant), larger = gentle natural correction. `0` means the correction reaches the target on the first control hop (~0.3 ms smoother). Ctrl/Cmd + click = 0, double click = 50 |
+| **HUMANIZE** | 0 – 100 % | **0 %** (red default mark) | On a **sustained** note the correction is slowed down progressively (up to ×4 time constant) and its depth eased (to 74 %), so the natural breath / intonation drift is kept instead of sounding robotic. The onset of a note stays fast |
+| **FLEX / VIBRATO** | −12 … +12 dB (0 = natural) | **0 dB** (red default mark) | Gain on the fast pitch component (the vibrato band above ~3 Hz): +12 dB = ×2 depth, −12 dB = ×0.5. The slow pitch (drift) is always corrected |
+| **FORMANT** | −4 … +4 st | **0 st** (red default mark) | Fine formant shift (grain read-rate ×2^(st/12)) |
 | **FORMANT PRESERVE** (parameter `formantPreserve`, default **on**) | on / off | on | On: within ±2 semitones (the pitch-correction range) the grains are copied without resampling, so formants stay put; the part of a Transpose beyond ±2 st is resampled (see §5). Off: the whole shift is resampled and formants follow the pitch |
 | **TRANSPOSE** (`transpose`, ±12 st) | −12 … +12 st | 0 st | Transposes the target |
-| **MIX** | 0 – 100 % | 100 % | Linear dry/wet mix (50 % is exactly 0.5·dry + 0.5·wet, verified to 3e−8) |
-| **BYPASS** | on / off | off (active) | Bit-exact delayed dry signal, wet engine idle |
-| **LOW-LATENCY** | on / off | on | On: latency = 1.25 periods of the band's lowest note; Off: 2 periods (more headroom, longer grain support) |
+| **MIX** | 0 – 100 % | **100 %** (red default mark) | Linear dry/wet mix (50 % is exactly 0.5·dry + 0.5·wet, verified to 3e−8) |
+| **BYPASS** | OFF / ON (black rotary switch) | OFF (active, red jewel lit) | Bit-exact delayed dry signal, wet engine idle |
+| **LOW-LATENCY** | OFF / ON (black rotary switch) | ON (green LED lit) | On: latency = 1.25 periods of the band's lowest note; Off: 2 periods (more headroom, longer grain support) |
+
+**Knob gestures** — every knob: **Ctrl (Cmd) + left click = 0**, **double click = printed
+default** (50 / 0 / 0 / 0 / 100 — the default numeral & tick are printed in RED on
+the gold plate). Ctrl+click uses a formal `beginChangeGesture` →
+`setValueNotifyingHost` → `endChangeGesture` on the APVTS parameter.
+
+### v1.1 engine fixes (user feedback after real Cubase testing)
+
+* **Click-free attack** — the dry→wet gate opens through a 6 ms cosine soft-engage
+  ramp; the first (onset-clamped) grains no longer carry a truncated-window DC
+  estimate (the grain mean is always taken over the complete natural window);
+  mix and bypass changes are smoothed (5 ms). Measured: silence → sudden voiced
+  sine / vocal-like burst onset max sample step is **1.00–1.09× the signal's own
+  step** (was **19×** before = audible pop); re-onset after a gap 1.01×; bypass →
+  active switch 0.98×.
+* **Unity gain (input = output)** — the overlap-add wet is a true weighted
+  average (`acc / wsum`) and a slow RMS servo matches the wet RMS to the
+  (delayed) input RMS. Measured steady-state **RMS error ≤ 0.06 dB** for 0 / +2 /
+  −3 / +5 st on sine and complex tones. (Peak: sine ≤ +0.5 dB; complex tones
+  −1.3 … −1.5 dB, the crest-factor rebalancing of formant-preserved PSOLA.)
 
 The OLED display shows: detected note (e.g. **A4**), cents read-out and a
 −50…+50 cent needle bar, **TARGET** note, the **IN TUNE** pill, a scrolling
@@ -73,8 +93,13 @@ input ─► DC blocker (25 Hz TPT high-pass, double)
              input period peak ≤ q = o − D − max(0, ρ−1)·S/2
              window: Hann of support S = 2·tg (or a raised-cosine trapezoid of support
              D − 4 when 2·tg does not fit); each grain's weighted mean is removed
-             (zero-mean grain → no DC leakage when hop ≠ input period)
-             overlap-add into a ring; output = dry + mix·ws·(wet − dry)
+             (zero-mean grain → no DC leakage when hop ≠ input period; the mean is
+             always taken over the complete natural window, even for an onset grain
+             whose first samples were already in the past)
+             overlap-add into a ring; wet = acc / Σw (weighted average), gated by a
+             6 ms cosine soft-engage ramp and smoothed mix / bypass cross-fades:
+             out = dry + mix·engage·ws·(wetGain·wet − dry),  ws = clamp(Σw, 0, 1)
+             wetGain = slow RMS servo (sqrt(dry² EMA / wet² EMA), 60/100 ms) → unity gain
 ```
 
 **Why it is transparent when a note is already in tune:** the grain marks land on
@@ -120,7 +145,7 @@ zig c++ -std=c++20 -O2 -Wall -Wextra -I Source tests/dsp_test.cpp -o Pitch01DspT
 
 or with CMake: `cmake -B build -DJASONPARK_BUILD_TESTS=ON && cmake --build build --target Pitch01DspTest`
 
-**175 checks, 0 failures** (zig Clang 22, `-O2 -Wall -Wextra` → 0 errors, 0 warnings):
+**217 checks, 0 failures** (zig Clang 22, `-O2 -Wall -Wextra` → 0 errors, 0 warnings):
 
 | § | Test | Result |
 |---|---|---|
@@ -137,25 +162,33 @@ or with CMake: `cmake -B build -DJASONPARK_BUILD_TESTS=ON && cmake --build build
 | 11 | NaN / Inf recovery, DC | all finite, recovers to 220.00 Hz; DC 0.3 in → 1.7e−14 out; zero-mean shifted tone DC **1.1e−9** |
 | 12 | block-size invariance (1 … 1024 samples) + stereo | pass |
 | 13 | synthetic vocal phrase (glides, vibrato, sibilants) | settles to ±4 cents inside the humanize depth; sibilant bursts untouched |
-| 14 | CPU: stereo, 10 s @ 48 kHz | **2.5–2.8 % of one core** (≈ 36–40× real time) — single-thread zig -O2 build, rough estimate |
+| 14 | CPU: stereo, 10 s @ 48 kHz | **≈ 2 % of one core** (≈ 47× real time) — single-thread zig -O2 build, rough estimate |
+| 15 | **attack transient** (silence → sine / vocal-like burst, hard tune, retune 50 ms, transpose +5, Low-Latency OFF, gap re-onset, bypass→active) | onset max sample step **1.00–1.09×** the signal's own max step (click-free); re-onset 1.01×; bypass switch 0.98× |
+| 16 | **unity gain** (0 / +2 / −3 / +5 st; sine + complex tone) | output RMS == input RMS within **±0.06 dB** (limit ±0.3); peak −0.06 … +0.50 dB (sine), −1.3 … −1.5 dB (complex, formant-preserved PSOLA crest) |
 
 ---
 
 ## 4. UI preview
 
-`downloads/jasonpark_pitch01_ui_preview.png` (2560 × 1200) — rendered by
+`downloads/jasonpark_pitch01_ui_preview_v2.png` (2560 × 1200) — rendered by
 `tools/make_preview.py` from the same design grid (1280 × 600) and the same
 coordinates the editor uses (`Source/PluginEditor.h`). State shown: Alto·Tenor,
 C Major, A4 = 440 Hz, detected A4 +12 ¢ → target A4, shift −12.0 ¢, latency
-11.4 ms / 547 smp, RETUNE 20 ms, HUMANIZE 35 %, FLEX/VIBRATO 0 dB, FORMANT 0 st,
-MIX 100 %, BYPASS off (red jewel lit), LOW-LATENCY on (green LED lit), C-major
-keys lit.
+11.4 ms / 547 smp, **defaults** RETUNE 50 ms, HUMANIZE 0 %, FLEX/VIBRATO 0 dB,
+FORMANT 0 st, MIX 100 % (pointers on the RED default numerals), BYPASS OFF
+(red jewel lit), LOW-LATENCY ON (green LED lit), C-major white keys lit.
+
+UI style (v1.1): bold dark-engraved sans text on the gold plate (#16120c with a
+pale lower highlight), WA-2A style black bakelite pointer knobs with brushed
+silver centre caps + white indicator lines + black fine tick rings, black
+bakelite rotary OFF/ON switches with a rotating ridge bar, and a real 1-octave
+piano keyboard (7 white keys + 5 overlapping black keys).
 
 Tooling (all under `tools/`, reproducible):
 
 ```
 python3 tools/build_faceplate.py     # Resources/panel_bg.png (2048 x 960 gold faceplate)
-python3 tools/make_preview.py        # downloads/jasonpark_pitch01_ui_preview.png
+python3 tools/make_preview.py        # downloads/jasonpark_pitch01_ui_preview_v2.png
 ```
 
 ---
@@ -176,6 +209,10 @@ python3 tools/make_preview.py        # downloads/jasonpark_pitch01_ui_preview.pn
 * **Humanize** acts on sustained notes (ramp 0.10 → 0.40 s); note onsets always use
   the plain RETUNE SPEED.
 * **No MIDI side-chain** in this version: key/scale/notes are set on the panel.
+* **Formant-preserved transposes** keep the spectral envelope in place, which also
+  means harmonic amplitudes are rebalanced (complex-tone peak −1.3 … −1.5 dB while
+  RMS is matched to ±0.06 dB); with FORMANT PRESERVE off the shift is a clean
+  resample and the peak error is +0.07 dB.
 
 ---
 
@@ -205,10 +242,10 @@ scratch/vst3-pitch-01/
 │   └── PluginEditor.h/.cpp         gold faceplate editor + live OLED + 12-key keyboard
 ├── Resources/
 │   ├── panel_bg.png                2048 x 960 antique-gold faceplate (built by tools/build_faceplate.py)
-│   ├── toggle_lever.png            chrome toggle lever sprite
+│   ├── toggle_lever.png            (v1.0 chrome toggle lever sprite, no longer used)
 │   └── signature_dark.png          Jasonpark script autograph
-├── tests/dsp_test.cpp              175-check numeric verification harness
+├── tests/dsp_test.cpp              217-check numeric verification harness
 └── tools/
-    ├── build_faceplate.py          faceplate builder (gold ramp, screws, dials, knobs)
-    └── make_preview.py             UI preview renderer (mirrors the editor)
+    ├── build_faceplate.py          faceplate builder (gold ramp, screws, engraved text, WA-2A dials)
+    └── make_preview.py             UI preview renderer (mirrors the editor: piano keys, WA-2A knobs, rotary switches)
 ```

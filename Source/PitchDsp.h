@@ -25,9 +25,15 @@
 //    * Voiced / unvoiced protection gate: grains are only scheduled while the
 //                          YIN periodicity confidence and the high-band energy
 //                          check say "voiced". Sibilants (ㅅ/ㅊ/ㅍ) and breath
-//                          are passed through dry (delayed) untouched, and the
-//                          dry/wet cross-fade is the overlap-add weight sum
-//                          itself, so every transition is click-free.
+//                          are passed through dry (delayed) untouched.
+//    * Click-free onset      : every dry->wet gate opening goes through a 6 ms
+//                          cosine soft-engage ramp; the onset grains take their
+//                          zero-mean DC estimate from the complete natural window
+//                          (never from a truncated slice); mix and bypass changes
+//                          are smoothed over 5 ms. No sample-jump pop at the attack.
+//    * Unity gain            : the wet overlap-add is normalised to a weighted
+//                          average (acc / sum w) and a slow RMS servo matches the
+//                          wet RMS to the delayed input RMS (|error| < 0.1 dB).
 //    * Latency           : exactly one lowest-band period (Low-Latency ON) or
 //                          two (Low-Latency OFF). The dry path is delayed by
 //                          the same number of samples, reported to the DAW with
@@ -216,6 +222,10 @@ public:
     static constexpr double kHumanizeSlowFactor= 3.0;      // time constant up to 4x at 100 %
     static constexpr double kHumanizeDepth     = 0.35;     // up to 26 % of the drift is left un-corrected
     static constexpr double kVibratoSplitSec   = 0.053;    // ~3 Hz split between pitch centre and vibrato
+    static constexpr double kEngageSec         = 0.006;    // 6 ms soft-engage cosine ramp (click-free note onset)
+    static constexpr double kMixSmoothSec      = 0.005;    // 5 ms dry/wet + bypass cross-fade smoothing
+    static constexpr double kPowerSmoothSec    = 0.060;    // unity-gain RMS meter integration
+    static constexpr double kGainSmoothSec     = 0.100;    // unity-gain correction smoothing
 
     //==========================================================================
     struct Config
@@ -371,6 +381,8 @@ public:
         tuneTarget = 0.0; tuneApplied = 0.0; appliedShiftSemis = 0.0;
         tgSamples = 480.0; tinSamples = 480.0; rho = 1.0; outMidiSm = 69.0;
         markActive = false; onsetPending = false; nextMark = 0.0; lastEpoch = 0.0;
+        engageLin = 0.0; mixSm = 0.0; bypassSm = 0.0; firstBlock = true;
+        wetGain = 1.0; eDry = 0.0; eWet = 0.0;
         pubVoiced = false; pubHz = 0.0; pubDetectedMidi = 0.0; pubTargetMidi = 0;
         pubCents = 0.0; pubOutputCents = 0.0; pubConf = 0.0; pubShift = 0.0;
         pubHasTarget = false;
@@ -403,6 +415,14 @@ public:
         const double mix01 = std::clamp (p.mix, 0.0, 100.0) * 0.01;
         const bool bypass = p.bypass;
         activeChannels = numChannels;
+
+        // first block after prepare / configure: start the smoothed controls at their targets
+        if (firstBlock) { mixSm = mix01; bypassSm = bypass ? 1.0 : 0.0; firstBlock = false; }
+        const double mixCoeff    = 1.0 - std::exp (-1.0 / (kMixSmoothSec * sr));
+        const double bypassCoeff = 1.0 - std::exp (-1.0 / (kMixSmoothSec * sr));
+        const double engageStep  = 1.0 / std::max (1.0, kEngageSec * sr);
+        const double powerCoeff  = 1.0 - std::exp (-1.0 / (kPowerSmoothSec * sr));
+        const double gainCoeff   = 1.0 - std::exp (-1.0 / (kGainSmoothSec * sr));
 
         for (int i = 0; i < numSamples; ++i)
         {
@@ -482,26 +502,55 @@ public:
                 }
             }
 
+            // ---- soft engage: cosine ramp (~6 ms) on every dry->wet gate opening ----
+            {
+                const double engageTarget = (markActive || voicedActive) ? 1.0 : 0.0;
+                if (engageLin < engageTarget) engageLin = std::min (engageTarget, engageLin + engageStep);
+                else if (engageLin > engageTarget) engageLin = std::max (engageTarget, engageLin - engageStep);
+            }
+            const double engage = 0.5 - 0.5 * std::cos (kPi * engageLin);
+            mixSm += (mix01 - mixSm) * mixCoeff;
+            bypassSm += ((bypass ? 1.0 : 0.0) - bypassSm) * bypassCoeff;
+
             // ---- output at time n: dry delay (n - D) / wet overlap-add at accumulator index n ----
             {
                 const long long aidx = n & accMask;
-                const double ws = std::clamp (wsumRing[(size_t) aidx], 0.0, 1.0);
+                const double wsRaw = wsumRing[(size_t) aidx];
+                const double ws = std::clamp (wsRaw, 0.0, 1.0);
+                const double invWs = (wsRaw > 1e-9) ? (1.0 / wsRaw) : 0.0;
                 const long long dryIdx = (long long) ((n - (long long) D) & ringMask);
                 const bool hasDry = (n >= (long long) D);
+                double powDry = 0.0, powWet = 0.0;
                 for (int ch = 0; ch < numChannels; ++ch)
                 {
-                    const double dry = (hasDry && bypass) ? rawRing[ch][(size_t) dryIdx] : 0.0;
-                    double out = dry;
-                    if (! bypass)
-                    {
-                        const double dryDc = hasDry ? dcRing[ch][(size_t) dryIdx] : 0.0;
-                        const double wet = accRing[ch][(size_t) aidx];
-                        out = dryDc + mix01 * ws * (wet - dryDc);
-                    }
+                    const double raw = hasDry ? rawRing[ch][(size_t) dryIdx] : 0.0;
+                    const double dryDc = hasDry ? dcRing[ch][(size_t) dryIdx] : 0.0;
+                    const double wetAvg = accRing[ch][(size_t) aidx] * invWs;   // overlap-add weighted average
+                    const double wet = wetGain * wetAvg;                        // unity-gain matched wet
+                    const double a = mixSm * engage * ws;
+                    const double proc = dryDc + a * (wet - dryDc);
+                    const double out = (bypassSm >= 1.0) ? raw
+                                     : (bypassSm <= 0.0) ? proc
+                                     : proc * (1.0 - bypassSm) + raw * bypassSm;
                     channels[ch][i] = (float) out;
                     accRing[ch][(size_t) aidx] = 0.0;
+                    powDry += dryDc * dryDc;
+                    powWet += wetAvg * wetAvg;
                 }
                 wsumRing[(size_t) aidx] = 0.0;
+
+                // ---- unity-gain servo: match the wet RMS to the (delayed) input RMS ----
+                if (ws > 0.985 && engage > 0.98 && voicedActive)
+                {
+                    const double invCh = 1.0 / (double) numChannels;
+                    eDry += (powDry * invCh - eDry) * powerCoeff;
+                    eWet += (powWet * invCh - eWet) * powerCoeff;
+                    if (eDry > 1e-7 && eWet > 1e-7)
+                    {
+                        const double g = std::clamp (std::sqrt (eDry / eWet), 0.25, 4.0);
+                        wetGain += (g - wetGain) * gainCoeff;
+                    }
+                }
             }
         }
     }
@@ -572,6 +621,11 @@ private:
     double tgSamples = 480.0, tinSamples = 480.0, rho = 1.0, outMidiSm = 69.0;
     bool markActive = false, onsetPending = false;
     double nextMark = 0.0, lastEpoch = 0.0;
+
+    // click-free dry/wet engagement + unity-gain servo
+    double engageLin = 0.0, mixSm = 0.0, bypassSm = 0.0;
+    bool   firstBlock = true;
+    double wetGain = 1.0, eDry = 0.0, eWet = 0.0;
 
     // published readings
     bool pubVoiced = false, pubHasTarget = false;
@@ -842,6 +896,7 @@ private:
             onsetPending = true;
             mSlowValid = false; vibFade = 0.0; prevTargetValid = false; sustainSec = 0.0;
             tuneApplied = 0.0; tuneTarget = 0.0;
+            eDry = 0.0; eWet = 0.0;                       // fresh unity-gain meter for the new note
         }
         wasVoicedActive = voicedActive;
 
@@ -962,8 +1017,9 @@ private:
         const double ramp = std::max (support - tg, 1.0);        // ramp length (>= 1 sample)
         const double flat = std::max (halfS - ramp, 0.0);        // plateau half-width
 
-        int j0 = (int) std::ceil (o - halfS);
+        const int j0nat = (int) std::ceil (o - halfS);
         const int j1 = (int) std::floor (o + halfS);
+        int j0 = j0nat;
         if (n > j0) j0 = (int) n;                                // nothing already emitted
         if (j0 > j1) return;
 
@@ -971,10 +1027,12 @@ private:
 
         // ---- zero-mean grain: subtract the grain's own weighted mean so the overlap-add
         //      carries no DC leakage when the hop differs from the input period (r != 1).
-        //      (for an in-tune note the grain mean is already ~0, so nothing changes) ----
+        //      The mean is always taken over the complete natural grain window (j0nat..j1),
+        //      even when the first samples were already in the past (onset clamp): a mean
+        //      over a truncated slice would be a large false DC step = audible pop.
         double sumW = 0.0;
         double sumX[2] { 0.0, 0.0 };
-        for (int j = j0; j <= j1; ++j)
+        for (int j = j0nat; j <= j1; ++j)
         {
             const double u = (double) j - o;
             const double au = std::fabs (u);

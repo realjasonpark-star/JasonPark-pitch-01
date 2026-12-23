@@ -32,20 +32,25 @@ JasonParkPitchAudioProcessor::createParameterLayout()
                                                          kScaleChoices, 1));
 
     // individual note Remove / Bypass switches (C .. B)
+    // Default = the notes of the default Key/Scale (C Major: C D E F G A B on,
+    // the five black keys off). The editor re-syncs this mask automatically
+    // whenever KEY or SCALE changes; clicking a key still toggles it individually.
+    const uint32_t defaultNoteMask = jpitch::scaleMask (0, jpitch::kMajor);
     for (int pc = 0; pc < numNotes; ++pc)
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { String (paramNotePrefix) + String (pc), 1 },
-                                                           "Note " + kNoteNames[pc], true));
+                                                           "Note " + kNoteNames[pc],
+                                                           ((defaultNoteMask >> pc) & 1u) != 0));
 
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { paramRetuneSpeed, 1 }, "Retune Speed",
-        NormalisableRange<float> (0.0f, 400.0f, 0.1f), 20.0f,
+        NormalisableRange<float> (0.0f, 400.0f, 0.1f), 50.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction (
             [] (float v, int) { return v < 0.05f ? String ("HARD TUNE") : String (roundToInt (v)) + " ms"; })
             .withLabel ("ms")));
 
     layout.add (std::make_unique<AudioParameterFloat> (
         ParameterID { paramHumanize, 1 }, "Humanize",
-        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 35.0f,
+        NormalisableRange<float> (0.0f, 100.0f, 1.0f), 0.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction (
             [] (float v, int) { return String (roundToInt (v)) + " %"; }).withLabel ("%")));
 

@@ -9,12 +9,16 @@ namespace
 {
     inline float degToRad (float degrees) { return degrees * juce::MathConstants<float>::pi / 180.0f; }
 
-    const juce::Colour kPointerBright  (0xffe8483a);
-    const juce::Colour kPointerMain    (0xffc2201c);
-    const juce::Colour kPointerDark    (0xff7c100e);
     const juce::Colour kLedGreen       (0xff5cf04e);
 
     const char* const kNoteNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+
+    // piano key layout: pitch classes (white keys are placed left to right,
+    // the black keys sit on the boundaries and are created last so they hit-test first)
+    const int kWhitePC[7] = { 0, 2, 4, 5, 7, 9, 11 };
+    const int kBlackPC[5] = { 1, 3, 6, 8, 10 };
+    const int kBlackAfterWhite[5] = { 0, 1, 3, 4, 5 };            // C# after C, D# after D, F# after F ...
+    const float kBlackOffset[5] = { -0.10f, 0.10f, -0.10f, 0.0f, 0.10f };   // fraction of the white key width
 
     juce::String noteNameFromMidi (int midi)
     {
@@ -49,17 +53,18 @@ namespace
         const float h = f.getHeight();
         g.drawText (s, juce::Rectangle<float> (rx - boxW, y - h * 0.62f, boxW, h * 1.24f), juce::Justification::centredRight, false);
     }
+
+    // (knob / switch / piano shapes are drawn directly in the paint methods below)
 }
 
 //==============================================================================
 const juce::Colour JasonParkPitchAudioProcessorEditor::kOledAmber (0xffffbe5c);
 const juce::Colour JasonParkPitchAudioProcessorEditor::kOledGreen (0xff96f078);
-const juce::Colour JasonParkPitchAudioProcessorEditor::kOledDim   (0xff967642);
-const juce::Colour JasonParkPitchAudioProcessorEditor::kKeyLitText (0xff261606);
-const juce::Colour JasonParkPitchAudioProcessorEditor::kKeyDimText (0xff806a44);
+const juce::Colour JasonParkPitchAudioProcessorEditor::kOledDim   (0xffa28450);
+const juce::Colour JasonParkPitchAudioProcessorEditor::kEngraveDark (0xff16120c);
 
 //==============================================================================
-// KnobSlider: red pointer on the photo knob at the value's exact dial angle
+// KnobSlider: WA-2A style black bakelite pointer knob + brushed silver cap
 //==============================================================================
 JasonParkPitchAudioProcessorEditor::KnobSlider::KnobSlider (float angleAtMinDeg, float angleAtMaxDeg)
     : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox),
@@ -70,8 +75,21 @@ JasonParkPitchAudioProcessorEditor::KnobSlider::KnobSlider (float angleAtMinDeg,
     setWantsKeyboardFocus (false);
 }
 
+void JasonParkPitchAudioProcessorEditor::KnobSlider::mouseDown (const juce::MouseEvent& e)
+{
+    // Ctrl + left click (Cmd + click on macOS): snap the knob to 0.0
+    if ((e.mods.isCtrlDown() || e.mods.isCommandDown()) && ! e.mods.isRightButtonDown() && ! e.mods.isPopupMenu())
+    {
+        if (onCtrlZero != nullptr)
+            onCtrlZero();
+        return;
+    }
+    juce::Slider::mouseDown (e);
+}
+
 void JasonParkPitchAudioProcessorEditor::KnobSlider::paint (juce::Graphics& g)
 {
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
     const float k = (float) getWidth() / kKnobBox;
     const auto centre = getLocalBounds().toFloat().getCentre();
 
@@ -80,76 +98,280 @@ void JasonParkPitchAudioProcessorEditor::KnobSlider::paint (juce::Graphics& g)
     const float dx = std::cos (ang), dy = std::sin (ang);
     const float nx = -dy, ny = dx;
 
-    const auto pt = [&] (float radius, float side)
+    const auto P = [&] (float radius, float side) -> juce::Point<float>
     {
-        return juce::Point<float> (centre.x + (dx * radius + nx * side) * k,
-                                   centre.y + (dy * radius + ny * side) * k);
+        return { centre.x + (dx * radius + nx * side) * k, centre.y + (dy * radius + ny * side) * k };
     };
 
-    const auto a = pt (kPointerR1,  kPointerHalfBase);
-    const auto b = pt (kPointerR2,  kPointerHalfTip);
-    const auto c = pt (kPointerR2, -kPointerHalfTip);
-    const auto d = pt (kPointerR1, -kPointerHalfBase);
-
-    const auto makePath = [&] (juce::Point<float> offset)
+    // ---- soft drop shadow under the skirt ----
     {
-        juce::Path p;
-        p.startNewSubPath (a + offset);
-        p.lineTo (b + offset);
-        p.lineTo (c + offset);
-        p.lineTo (d + offset);
-        p.closeSubPath();
-        p.addEllipse (juce::Rectangle<float> (2.0f * kPointerHalfTip * k, 2.0f * kPointerHalfTip * k).withCentre (b + offset));
-        p.addEllipse (juce::Rectangle<float> (2.0f * kPointerHalfBase * k, 2.0f * kPointerHalfBase * k).withCentre (a + offset));
-        return p;
-    };
-
-    g.setColour (juce::Colours::black.withAlpha (0.28f));
-    g.fillPath (makePath ({ 1.1f * k, 1.3f * k }));
-
-    {
-        juce::ColourGradient grad (kPointerBright, a.x, a.y, kPointerDark, b.x, b.y, false);
-        grad.addColour (0.30, kPointerMain);
-        g.setGradientFill (grad);
-        g.fillPath (makePath ({ 0.0f, 0.0f }));
+        const float r = (kKnobBodyR + 4.0f) * k;
+        const juce::Point<float> sc { centre.x + 1.6f * k, centre.y + 2.4f * k };
+        juce::ColourGradient sh (juce::Colours::black.withAlpha (0.42f), sc.x, sc.y,
+                                 juce::Colours::black.withAlpha (0.0f), sc.x + r, sc.y, true);
+        sh.addColour (0.72, juce::Colours::black.withAlpha (0.22f));
+        g.setGradientFill (sh);
+        g.fillEllipse (juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (sc));
     }
 
-    g.setColour (juce::Colours::white.withAlpha (0.32f));
-    g.drawLine ({ pt (kPointerR1 + 1.4f, kPointerHalfBase * 0.35f), pt (kPointerR2 - 1.4f, kPointerHalfTip * 0.30f) }, 0.5f * k);
+    // ---- dark recessed seat ring ----
+    {
+        const float rr = (kKnobBodyR + 2.4f) * k;
+        g.setColour (juce::Colour (0xff0f0d0b).withAlpha (0.88f));
+        g.fillEllipse (juce::Rectangle<float> (2.0f * rr, 2.0f * rr).withCentre (centre));
+    }
+
+    // ---- black bakelite conical skirt ----
+    {
+        const float R = kKnobBodyR * k;
+        juce::ColourGradient skirt (juce::Colour (0xff5c5c62), centre.x - R * 0.38f, centre.y - R * 0.42f,
+                                    juce::Colour (0xff060607), centre.x + R * 0.44f, centre.y + R * 0.56f, true);
+        skirt.addColour (0.26, juce::Colour (0xff3d3d42));
+        skirt.addColour (0.55, juce::Colour (0xff1e1e21));
+        skirt.addColour (0.82, juce::Colour (0xff111113));
+        g.setGradientFill (skirt);
+        g.fillEllipse (juce::Rectangle<float> (2.0f * R, 2.0f * R).withCentre (centre));
+
+        // rim light (upper-left) + faint lower-right edge
+        g.setColour (juce::Colours::white.withAlpha (0.16f));
+        g.drawEllipse (juce::Rectangle<float> (2.0f * R - 1.4f * k, 2.0f * R - 1.4f * k).withCentre (centre), 0.9f * k);
+        juce::Path arc;
+        arc.addCentredArc (centre.x, centre.y, R - 1.6f * k, R - 1.6f * k, 0.0f, degToRad (190.0f), degToRad (275.0f), true);
+        g.setColour (juce::Colours::white.withAlpha (0.30f));
+        g.strokePath (arc, juce::PathStrokeType (1.3f * k, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // ---- rotating pointer nose (protrudes past the skirt toward the value) ----
+    {
+        const float bx = kKnobNoseBaseR * k, hb = 9.2f * k;
+        const float sx = 38.6f * k, ht = 4.6f * k;
+        const float tx = kKnobNoseTipR * k;
+        juce::Path nose;
+        nose.startNewSubPath (bx, -hb);
+        nose.lineTo (sx, -ht);
+        nose.quadraticTo (tx, -ht, tx, 0.0f);
+        nose.quadraticTo (tx, ht, sx, ht);
+        nose.lineTo (bx, hb);
+        nose.closeSubPath();
+        const auto xf = juce::AffineTransform::rotation (ang, 0.0f, 0.0f).translated (centre.x, centre.y);
+
+        juce::Path noseShadow = nose;
+        noseShadow.applyTransform (xf.followedBy (juce::AffineTransform::translation (1.1f * k, 1.4f * k)));
+        g.setColour (juce::Colours::black.withAlpha (0.34f));
+        g.fillPath (noseShadow);
+
+        juce::Path noseDrawn = nose;
+        noseDrawn.applyTransform (xf);
+        // shaded from the light side (top-left generally) to the far edge
+        juce::ColourGradient ng (juce::Colour (0xff44444a), P (kKnobNoseBaseR, -7.5f).x, P (kKnobNoseBaseR, -7.5f).y,
+                                 juce::Colour (0xff0a0a0b), P (kKnobNoseTipR, 6.5f).x, P (kKnobNoseTipR, 6.5f).y, false);
+        ng.addColour (0.42, juce::Colour (0xff242428));
+        g.setGradientFill (ng);
+        g.fillPath (noseDrawn);
+
+        // lit edge along the pointer
+        g.setColour (juce::Colours::white.withAlpha (0.20f));
+        g.drawLine ({ P (kKnobNoseBaseR + 2.0f, -6.2f), P (kKnobNoseTipR - 5.0f, -3.2f) }, 0.8f * k);
+    }
+
+    // ---- white indicator line (shadow first, then the crisp line) ----
+    {
+        const float hw = kKnobLineHalfW * k;
+        const auto linePath = [&] (juce::Point<float> off)
+        {
+            juce::Path p;
+            const auto a = P (kKnobLineR0, -kKnobLineHalfW) + off;
+            const auto b = P (kKnobLineR1, -kKnobLineHalfW) + off;
+            p.startNewSubPath (a);
+            p.lineTo (b);
+            p.lineTo (b + juce::Point<float> (nx * 2.0f * hw, ny * 2.0f * hw));
+            p.lineTo (a + juce::Point<float> (nx * 2.0f * hw, ny * 2.0f * hw));
+            p.closeSubPath();
+            p.addEllipse (juce::Rectangle<float> (2.0f * hw, 2.0f * hw).withCentre (a + juce::Point<float> (nx * hw, ny * hw)));
+            p.addEllipse (juce::Rectangle<float> (2.0f * hw, 2.0f * hw).withCentre (b + juce::Point<float> (nx * hw, ny * hw)));
+            return p;
+        };
+
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillPath (linePath ({ 0.6f * k, 0.9f * k }));
+        g.setColour (juce::Colour (0xfff4f1e6));
+        g.fillPath (linePath ({ 0.0f, 0.0f }));
+    }
+
+    // ---- brushed silver centre cap (spin cap) ----
+    {
+        const float R = kKnobCapR * k;
+        const juce::Rectangle<float> er (2.0f * R, 2.0f * R);
+        const auto cap = er.withCentre (centre);
+        juce::Path capPath;
+        capPath.addEllipse (cap);
+
+        // dark ring around the cap
+        g.setColour (juce::Colour (0xff08080a));
+        g.fillEllipse (cap.expanded (1.1f * k));
+
+        {
+            juce::Graphics::ScopedSaveState saved (g);
+            g.reduceClipRegion (capPath);
+            juce::ColourGradient chrome (juce::Colour (0xfffbfbf8), centre.x - R * 0.42f, centre.y - R * 0.46f,
+                                         juce::Colour (0xff62625f), centre.x + R * 0.50f, centre.y + R * 0.56f, false);
+            chrome.addColour (0.30, juce::Colour (0xffd6d6d1));
+            chrome.addColour (0.55, juce::Colour (0xffababa6));
+            chrome.addColour (0.80, juce::Colour (0xff7c7c78));
+            g.setGradientFill (chrome);
+            g.fillRect (cap.expanded (1.0f));
+
+            // brushed-metal streaks (diagonal), clipped to the cap
+            for (int i = -7; i <= 7; ++i)
+            {
+                const float off = (float) i * 0.19f * R;
+                const bool  light = (i % 2) == 0;
+                g.setColour ((light ? juce::Colours::white : juce::Colours::black)
+                                 .withAlpha (light ? 0.10f : 0.08f));
+                const juce::Point<float> a { centre.x - R * 1.2f, centre.y + off - R * 0.85f };
+                const juce::Point<float> b { centre.x + R * 1.2f, centre.y + off + R * 0.85f };
+                g.drawLine ({ a, b }, 0.55f * k);
+            }
+
+            // specular sweep band
+            juce::Path band;
+            band.addRoundedRectangle (-R * 0.55f, -R * 0.16f, R * 1.10f, R * 0.32f, R * 0.16f);
+            band.applyTransform (juce::AffineTransform::rotation (degToRad (-38.0f)).translated (centre.x - R * 0.15f, centre.y - R * 0.15f));
+            g.setColour (juce::Colours::white.withAlpha (0.32f));
+            g.fillPath (band);
+        }
+
+        // cap rim highlight + inner shadow line
+        g.setColour (juce::Colours::black.withAlpha (0.72f));
+        g.drawEllipse (cap.reduced (0.3f * k), 0.9f * k);
+        juce::Path capArc;
+        capArc.addCentredArc (centre.x, centre.y, R - 1.5f * k, R - 1.5f * k, 0.0f, degToRad (185.0f), degToRad (280.0f), true);
+        g.setColour (juce::Colours::white.withAlpha (0.55f));
+        g.strokePath (capArc, juce::PathStrokeType (1.0f * k, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
 }
 
 //==============================================================================
-// ToggleSwitch: photo lever up = active, down = off (click only)
+// ToggleSwitch: black bakelite rotary OFF / ON switch with rotating ridge bar
 //==============================================================================
-JasonParkPitchAudioProcessorEditor::ToggleSwitch::ToggleSwitch (juce::Image leverSprite, float restAngleDeg,
-                                                                 bool activeWhenToggleTrue)
-    : juce::Button ("toggle"),
-      lever (std::move (leverSprite)),
-      restAngle (restAngleDeg),
-      onWhenToggleTrue (activeWhenToggleTrue)
+JasonParkPitchAudioProcessorEditor::ToggleSwitch::ToggleSwitch (bool activeWhenToggleTrue)
+    : juce::Button ("toggle"), onWhenToggleTrue (activeWhenToggleTrue)
 {
     setClickingTogglesState (true);
     setWantsKeyboardFocus (false);
 }
 
+bool JasonParkPitchAudioProcessorEditor::ToggleSwitch::tickAnimation (float dtSeconds)
+{
+    const bool active = onWhenToggleTrue ? getToggleState() : ! getToggleState();
+    const float target = active ? kSwitchOnDeg : kSwitchOffDeg;
+    if (! angleInit) { angleDeg = target; angleInit = true; return true; }
+    const float step = 300.0f * dtSeconds;                       // 90 deg in 0.3 s
+    const float delta = target - angleDeg;
+    if (std::fabs (delta) <= step)
+    {
+        if (angleDeg == target) return false;
+        angleDeg = target;
+        return true;
+    }
+    angleDeg += (delta > 0.0f ? step : -step);
+    return true;
+}
+
 void JasonParkPitchAudioProcessorEditor::ToggleSwitch::paintButton (juce::Graphics& g, bool, bool)
 {
-    if (lever.isNull())
-        return;
-
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
     const float k = (float) getWidth() / kToggleBox;
     const auto centre = getLocalBounds().toFloat().getCentre();
-    const bool active = onWhenToggleTrue ? getToggleState() : ! getToggleState();
-    const float rot = degToRad (restAngle + (active ? 0.0f : 180.0f));
+    const float ang = degToRad (angleDeg);
+    const float dx = std::cos (ang), dy = std::sin (ang);
+    const float nx = -dy, ny = dx;
+    const float R = kSwitchBodyR * k;
 
-    const float side = kToggleSide * k;
-    const auto transform = juce::AffineTransform::translation (-lever.getWidth() * 0.5f, -lever.getHeight() * 0.5f)
-                               .scaled (side / (float) lever.getWidth())
-                               .rotated (rot)
-                               .translated (centre.x, centre.y);
+    const auto P = [&] (float radius, float side) -> juce::Point<float>
+    {
+        return { centre.x + (dx * radius + nx * side) * k, centre.y + (dy * radius + ny * side) * k };
+    };
 
-    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-    g.drawImageTransformed (lever, transform, false);
+    // ---- shadow + dark seat ----
+    {
+        const float r = (kSwitchBodyR + 4.0f) * k;
+        const juce::Point<float> sc { centre.x + 1.5f * k, centre.y + 2.2f * k };
+        juce::ColourGradient sh (juce::Colours::black.withAlpha (0.40f), sc.x, sc.y,
+                                 juce::Colours::black.withAlpha (0.0f), sc.x + r, sc.y, true);
+        sh.addColour (0.72, juce::Colours::black.withAlpha (0.20f));
+        g.setGradientFill (sh);
+        g.fillEllipse (juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (sc));
+
+        const float rr = (kSwitchBodyR + 2.4f) * k;
+        g.setColour (juce::Colour (0xff0e0c0a).withAlpha (0.88f));
+        g.fillEllipse (juce::Rectangle<float> (2.0f * rr, 2.0f * rr).withCentre (centre));
+    }
+
+    // ---- black bakelite round body ----
+    {
+        juce::ColourGradient body (juce::Colour (0xff56565b), centre.x - R * 0.38f, centre.y - R * 0.42f,
+                                   juce::Colour (0xff060607), centre.x + R * 0.44f, centre.y + R * 0.56f, true);
+        body.addColour (0.26, juce::Colour (0xff39393e));
+        body.addColour (0.58, juce::Colour (0xff1c1c1f));
+        body.addColour (0.84, juce::Colour (0xff101012));
+        g.setGradientFill (body);
+        g.fillEllipse (juce::Rectangle<float> (2.0f * R, 2.0f * R).withCentre (centre));
+        g.setColour (juce::Colours::white.withAlpha (0.14f));
+        g.drawEllipse (juce::Rectangle<float> (2.0f * R - 1.2f * k, 2.0f * R - 1.2f * k).withCentre (centre), 0.8f * k);
+    }
+
+    // ---- raised ridge bar (rotates with the switch) ----
+    {
+        const float hl = kSwitchBarHalfLen * k, ht = kSwitchBarHalfTh * k;
+        juce::Path bar;
+        bar.addRoundedRectangle (-hl, -ht, 2.0f * hl, 2.0f * ht, ht);
+        const auto xf = juce::AffineTransform::rotation (ang, 0.0f, 0.0f).translated (centre.x, centre.y);
+
+        juce::Path barShadow = bar;
+        barShadow.applyTransform (xf.followedBy (juce::AffineTransform::translation (1.0f * k, 1.6f * k)));
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillPath (barShadow);
+
+        juce::Path barDrawn = bar;
+        barDrawn.applyTransform (xf);
+
+        juce::ColourGradient bg (juce::Colour (0xff4a4a50), P (kSwitchBarHalfLen, -kSwitchBarHalfTh).x, P (kSwitchBarHalfLen, -kSwitchBarHalfTh).y,
+                                 juce::Colour (0xff0b0b0c), P (kSwitchBarHalfLen, kSwitchBarHalfTh).x, P (kSwitchBarHalfLen, kSwitchBarHalfTh).y, false);
+        bg.addColour (0.35, juce::Colour (0xff2a2a2e));
+        bg.addColour (0.70, juce::Colour (0xff131315));
+        g.setGradientFill (bg);
+        g.fillPath (barDrawn);
+
+        // top-edge highlight of the bar
+        g.setColour (juce::Colours::white.withAlpha (0.22f));
+        g.drawLine ({ P (kSwitchBarHalfLen - 4.0f, -kSwitchBarHalfTh + 1.1f), P (-kSwitchBarHalfLen + 4.0f, -kSwitchBarHalfTh + 1.1f) }, 0.7f * k);
+        g.setColour (juce::Colours::black.withAlpha (0.6f));
+        g.drawLine ({ P (kSwitchBarHalfLen - 4.0f, kSwitchBarHalfTh - 0.8f), P (-kSwitchBarHalfLen + 4.0f, kSwitchBarHalfTh - 0.8f) }, 0.8f * k);
+    }
+
+    // ---- crisp white indicator line on the bar (points to OFF / ON) ----
+    {
+        const float hw = kSwitchLineHalfW * k;
+        const auto linePath = [&] (juce::Point<float> off)
+        {
+            juce::Path p;
+            const auto a = P (2.0f, -kSwitchLineHalfW) + off;
+            const auto b = P (kSwitchBarHalfLen - 4.0f, -kSwitchLineHalfW) + off;
+            p.startNewSubPath (a);
+            p.lineTo (b);
+            p.lineTo (b + juce::Point<float> (nx * 2.0f * hw, ny * 2.0f * hw));
+            p.lineTo (a + juce::Point<float> (nx * 2.0f * hw, ny * 2.0f * hw));
+            p.closeSubPath();
+            p.addEllipse (juce::Rectangle<float> (2.0f * hw, 2.0f * hw).withCentre (a + juce::Point<float> (nx * hw, ny * hw)));
+            p.addEllipse (juce::Rectangle<float> (2.0f * hw, 2.0f * hw).withCentre (b + juce::Point<float> (nx * hw, ny * hw)));
+            return p;
+        };
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillPath (linePath ({ 0.5f * k, 0.8f * k }));
+        g.setColour (juce::Colour (0xfff4f1e6));
+        g.fillPath (linePath ({ 0.0f, 0.0f }));
+    }
 }
 
 //==============================================================================
@@ -161,9 +383,9 @@ void JasonParkPitchAudioProcessorEditor::SelectorControl::paint (juce::Graphics&
         return;
     const float sc = (float) getHeight() / 48.0f;        // component = the 48-design-px plate
     const auto r = getLocalBounds().toFloat();
-    g.setFont (monoBold (13.5f * sc));
+    g.setFont (sansBold (17.0f * sc));
     g.setColour (kOledAmber);
-    g.drawText (getText(), r.translated (0.0f, 0.5f * sc), juce::Justification::centred, false);
+    g.drawText (getText(), r.translated (0.0f, 0.6f * sc), juce::Justification::centred, false);
 }
 
 void JasonParkPitchAudioProcessorEditor::SelectorControl::mouseDown (const juce::MouseEvent& e)
@@ -180,46 +402,110 @@ void JasonParkPitchAudioProcessorEditor::SelectorControl::mouseWheelMove (const 
 }
 
 //==============================================================================
-// KeyToggle: one key of the 12-note keyboard (gold/amber lit = active target)
+// KeyToggle: one piano key of the 1-octave keyboard (white keys + black keys on top)
 //==============================================================================
-JasonParkPitchAudioProcessorEditor::KeyToggle::KeyToggle (int pitchClassIndex)
-    : juce::Button ("noteKey"), pitchClass (pitchClassIndex)
+JasonParkPitchAudioProcessorEditor::KeyToggle::KeyToggle (int pitchClassIndex, bool isBlackKey)
+    : juce::Button ("noteKey"), pitchClass (pitchClassIndex), black (isBlackKey)
 {
     setClickingTogglesState (true);
     setWantsKeyboardFocus (false);
 }
 
-void JasonParkPitchAudioProcessorEditor::KeyToggle::paintButton (juce::Graphics& g, bool, bool)
+void JasonParkPitchAudioProcessorEditor::KeyToggle::paintButton (juce::Graphics& g, bool highlighted, bool)
 {
-    const float k = (float) getHeight() / 50.0f;        // 50 design px tall
-    auto r = getLocalBounds().toFloat().reduced (0.5f * k);
-    const bool active = getToggleState() && inScale;
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    const auto r = getLocalBounds().toFloat();
+    const bool active = getToggleState();
+    const juce::String name (kNoteNames[pitchClass]);
 
-    if (active)
+    if (! black)
     {
-        juce::ColourGradient grad (juce::Colour (0xffffc868), 0.0f, r.getY(), juce::Colour (0xffbc7022), 0.0f, r.getBottom(), false);
-        grad.addColour (0.45, juce::Colour (0xfff2a83e));
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (r, 4.5f * k);
-        g.setColour (juce::Colours::white.withAlpha (0.36f));
-        g.fillRoundedRectangle (r.reduced (2.0f * k, 1.5f * k).withHeight (7.0f * k), 3.0f * k);
-        g.setColour (juce::Colour (0xff5a360e));
-        g.drawRoundedRectangle (r, 4.5f * k, 0.8f * k);
+        const float k = r.getHeight() / (kKeyY1 - kKeyY0);          // design scale (56 px tall)
+        auto rr = r.reduced (0.6f * k, 0.4f * k);
+
+        if (active)
+        {
+            // lit white key: ivory -> gold glow
+            juce::ColourGradient grad (juce::Colour (0xfffff6dd), 0.0f, rr.getY(), juce::Colour (0xffd9983a), 0.0f, rr.getBottom(), false);
+            grad.addColour (0.40, juce::Colour (0xfff8dc96));
+            grad.addColour (0.78, juce::Colour (0xffefbb58));
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (rr, 3.5f * k);
+
+            g.setColour (juce::Colours::white.withAlpha (0.48f));
+            g.fillRoundedRectangle (rr.reduced (2.4f * k, 1.5f * k).withHeight (5.5f * k), 2.4f * k);
+            g.setColour (juce::Colour (0xfffff9e8).withAlpha (0.45f));
+            g.fillRoundedRectangle (rr.reduced (3.0f * k, 2.0f * k).withTrimmedTop (rr.getHeight() - 7.0f * k - 4.0f * k).withHeight (5.0f * k), 2.0f * k);
+            if (highlighted) { g.setColour (juce::Colours::white.withAlpha (0.18f)); g.fillRoundedRectangle (rr, 3.5f * k); }
+
+            g.setColour (juce::Colour (0xff6e4a14));
+            g.drawRoundedRectangle (rr, 3.5f * k, 1.0f * k);
+
+            g.setFont (sansBold (16.0f * k));
+            g.setColour (juce::Colour (0xff33210a));
+            g.drawText (name, juce::Rectangle<float> (r.getX(), r.getBottom() - 23.0f * k, r.getWidth(), 19.0f * k),
+                        juce::Justification::centred, false);
+        }
+        else
+        {
+            // unlit white key: dark slate
+            juce::ColourGradient grad (juce::Colour (0xff2e3540), 0.0f, rr.getY(), juce::Colour (0xff171b21), 0.0f, rr.getBottom(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (rr, 3.5f * k);
+            g.setColour (juce::Colour (0xff0b0e12).withAlpha (0.55f));
+            g.fillRoundedRectangle (rr.reduced (2.4f * k, 1.5f * k).withHeight (4.5f * k), 2.0f * k);
+            if (highlighted) { g.setColour (juce::Colours::white.withAlpha (0.08f)); g.fillRoundedRectangle (rr, 3.5f * k); }
+            g.setColour (juce::Colour (0xff526070).withAlpha (0.9f));
+            g.drawRoundedRectangle (rr, 3.5f * k, 0.9f * k);
+
+            g.setFont (sansBold (16.0f * k));
+            g.setColour (juce::Colour (0xff93a1b4));
+            g.drawText (name, juce::Rectangle<float> (r.getX(), r.getBottom() - 23.0f * k, r.getWidth(), 19.0f * k),
+                        juce::Justification::centred, false);
+        }
     }
     else
     {
-        juce::ColourGradient grad (juce::Colour (0xff2e281a), 0.0f, r.getY(), juce::Colour (0xff1a160e), 0.0f, r.getBottom(), false);
-        g.setGradientFill (grad);
-        g.fillRoundedRectangle (r, 4.5f * k);
-        g.setColour (juce::Colour (0xff786034).withAlpha (0.5f));
-        g.drawRoundedRectangle (r, 4.5f * k, 0.7f * k);
-    }
+        const float designH = kBlackH;
+        const float k = r.getHeight() / designH;
+        auto rr = r.reduced (0.5f * k, 0.3f * k);
 
-    const juce::String name (kNoteNames[pitchClass]);
-    const float size = (name.length() == 1) ? 15.0f : 11.5f;
-    g.setFont (monoBold (size * k));
-    g.setColour (active ? kKeyLitText : kKeyDimText);
-    g.drawText (name, r.translated (0.0f, 0.5f * k), juce::Justification::centred, false);
+        // soft shadow cast on the white keys underneath
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillRoundedRectangle (rr.translated (1.2f * k, 2.2f * k), 3.2f * k);
+
+        if (active)
+        {
+            // lit black key: amber / gold indicator
+            juce::ColourGradient grad (juce::Colour (0xffffe2a0), 0.0f, rr.getY(), juce::Colour (0xffbf741d), 0.0f, rr.getBottom(), false);
+            grad.addColour (0.42, juce::Colour (0xfff5ae3a));
+            grad.addColour (0.80, juce::Colour (0xffe0932a));
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (rr, 3.2f * k);
+
+            g.setColour (juce::Colour (0xfffff6d8).withAlpha (0.65f));
+            g.drawRoundedRectangle (rr.reduced (0.4f * k), 3.0f * k, 1.2f * k);
+            g.setColour (juce::Colours::white.withAlpha (0.42f));
+            g.fillRoundedRectangle (rr.reduced (2.0f * k, 1.2f * k).withHeight (3.5f * k), 1.8f * k);
+
+            g.setFont (sansBold (10.0f * k));
+            g.setColour (juce::Colour (0xff2b1905));
+            g.drawText (name, r.translated (0.0f, 0.4f * k), juce::Justification::centred, false);
+        }
+        else
+        {
+            // unlit black key: matte black
+            juce::ColourGradient grad (juce::Colour (0xff26262a), 0.0f, rr.getY(), juce::Colour (0xff060607), 0.0f, rr.getBottom(), false);
+            g.setGradientFill (grad);
+            g.fillRoundedRectangle (rr, 3.2f * k);
+            g.setColour (juce::Colours::white.withAlpha (0.16f));
+            g.drawRoundedRectangle (rr.reduced (0.5f * k), 3.0f * k, 0.7f * k);
+
+            g.setFont (sansBold (10.0f * k));
+            g.setColour (juce::Colour (0xff7f8894));
+            g.drawText (name, r.translated (0.0f, 0.4f * k), juce::Justification::centred, false);
+        }
+    }
 }
 
 //==============================================================================
@@ -229,31 +515,52 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
     : juce::AudioProcessorEditor (&p),
       processorRef (p)
 {
-    backgroundImage  = juce::ImageCache::getFromMemory (BinaryData::panel_bg_png,       BinaryData::panel_bg_pngSize);
-    toggleLeverImage = juce::ImageCache::getFromMemory (BinaryData::toggle_lever_png,   BinaryData::toggle_lever_pngSize);
-    signatureImage   = juce::ImageCache::getFromMemory (BinaryData::signature_dark_png, BinaryData::signature_dark_pngSize);
+    backgroundImage = juce::ImageCache::getFromMemory (BinaryData::panel_bg_png,       BinaryData::panel_bg_pngSize);
+    signatureImage  = juce::ImageCache::getFromMemory (BinaryData::signature_dark_png, BinaryData::signature_dark_pngSize);
 
-    // ---- five rotary knobs ---------------------------------------------------------------
+    // ---- five WA-2A style rotary knobs ------------------------------------------------
     retuneKnob  = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     humanizeKnob= std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     vibratoKnob = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     formantKnob = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     mixKnob     = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
-    retuneKnob  ->setDoubleClickReturnValue (true,  20.0);
-    humanizeKnob->setDoubleClickReturnValue (true,  35.0);
+
+    // double click returns to the printed default (50 / 0 / 0 / 0 / 100)
+    retuneKnob  ->setDoubleClickReturnValue (true,  50.0);
+    humanizeKnob->setDoubleClickReturnValue (true,   0.0);
     vibratoKnob ->setDoubleClickReturnValue (true,   0.0);
     formantKnob ->setDoubleClickReturnValue (true,   0.0);
     mixKnob     ->setDoubleClickReturnValue (true, 100.0);
+
+    // Ctrl/Cmd + left click snaps any knob to 0 (formal gesture + parameter notification)
+    auto wireCtrlZero = [this] (KnobSlider& knob, const char* paramId)
+    {
+        knob.onCtrlZero = [this, paramId]()
+        {
+            if (auto* param = processorRef.apvts.getParameter (paramId))
+            {
+                param->beginChangeGesture();
+                param->setValueNotifyingHost (param->convertTo0to1 (0.0f));
+                param->endChangeGesture();
+            }
+        };
+    };
+    wireCtrlZero (*retuneKnob,   JasonParkPitchAudioProcessor::paramRetuneSpeed);
+    wireCtrlZero (*humanizeKnob, JasonParkPitchAudioProcessor::paramHumanize);
+    wireCtrlZero (*vibratoKnob,  JasonParkPitchAudioProcessor::paramVibrato);
+    wireCtrlZero (*formantKnob,  JasonParkPitchAudioProcessor::paramFormantShift);
+    wireCtrlZero (*mixKnob,      JasonParkPitchAudioProcessor::paramMix);
+
     for (auto* knob : { retuneKnob.get(), humanizeKnob.get(), vibratoKnob.get(), formantKnob.get(), mixKnob.get() })
         addAndMakeVisible (*knob);
 
-    // ---- toggles --------------------------------------------------------------------------
-    bypassSwitch     = std::make_unique<ToggleSwitch> (toggleLeverImage, kToggleRestDeg, false);   // up while bypass == false
-    lowLatencySwitch = std::make_unique<ToggleSwitch> (toggleLeverImage, kToggleRestDeg, true);    // up while lowLatency == true
+    // ---- rotary OFF / ON switches ------------------------------------------------------
+    bypassSwitch     = std::make_unique<ToggleSwitch> (true);   // ON while bypass == true
+    lowLatencySwitch = std::make_unique<ToggleSwitch> (true);   // ON while lowLatency == true
     addAndMakeVisible (*bypassSwitch);
     addAndMakeVisible (*lowLatencySwitch);
 
-    // ---- parameter attachments ------------------------------------------------------------
+    // ---- parameter attachments ----------------------------------------------------------
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
     retuneAttachment  = std::make_unique<SliderAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramRetuneSpeed, *retuneKnob);
@@ -281,7 +588,9 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
             if (param == nullptr) return;
             const int cur = param->getIndex();
             const int next = ((cur + dir) % count + count) % count;
+            param->beginChangeGesture();
             param->setValueNotifyingHost (param->convertTo0to1 ((float) next));
+            param->endChangeGesture();
             raw->repaint();
         };
         addAndMakeVisible (*raw);
@@ -291,6 +600,14 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
     inputTypeSel = makeChoiceSelector (JasonParkPitchAudioProcessor::paramInputType, 4);
     keySel       = makeChoiceSelector (JasonParkPitchAudioProcessor::paramKey, 12);
     scaleSel     = makeChoiceSelector (JasonParkPitchAudioProcessor::paramScale, 4);
+
+    // Changing KEY or SCALE immediately rewrites the 12 note switches to that key+scale
+    {
+        auto baseKey   = keySel->cycle;
+        auto baseScale = scaleSel->cycle;
+        keySel->cycle   = [this, baseKey]   (int dir) { baseKey (dir);   syncKeyScaleNotes(); };
+        scaleSel->cycle = [this, baseScale] (int dir) { baseScale (dir); syncKeyScaleNotes(); };
+    }
 
     refPitchSel = std::make_unique<SelectorControl>();
     if (auto* pRef = processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramRefPitch))
@@ -303,22 +620,40 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
             float next = std::round (cur) + (float) dir;               // 1 Hz steps
             if (next < 430.0f) next = 450.0f;
             if (next > 450.0f) next = 430.0f;
+            pRef->beginChangeGesture();
             pRef->setValueNotifyingHost (pRef->convertTo0to1 (next));
+            pRef->endChangeGesture();
             raw->repaint();
         };
     }
     addAndMakeVisible (*refPitchSel);
 
-    // ---- 12-note keyboard toggle ----------------------------------------------------------
+    // remember the current KEY / SCALE so the timer only re-syncs on a real change
+    if (auto* kp = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramKey)))
+        lastKeyIdxCached = kp->getIndex();
+    if (auto* sp = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramScale)))
+        lastScaleIdxCached = sp->getIndex();
+
+    // ---- piano keyboard: 7 white keys first, then the 5 black keys on top ---------------
+    for (int wi = 0; wi < kNumWhite; ++wi)
+    {
+        const int pc = kWhitePC[wi];
+        keyToggles[(size_t) pc] = std::make_unique<KeyToggle> (pc, false);
+        addAndMakeVisible (*keyToggles[(size_t) pc]);
+    }
+    for (int bi = 0; bi < kNumBlack; ++bi)
+    {
+        const int pc = kBlackPC[bi];
+        keyToggles[(size_t) pc] = std::make_unique<KeyToggle> (pc, true);
+        addAndMakeVisible (*keyToggles[(size_t) pc]);
+    }
     for (int pc = 0; pc < kNumKeys; ++pc)
     {
-        keyToggles[(size_t) pc] = std::make_unique<KeyToggle> (pc);
-        addAndMakeVisible (*keyToggles[(size_t) pc]);
         const juce::String id = juce::String (JasonParkPitchAudioProcessor::paramNotePrefix) + juce::String (pc);
         keyAttachments[(size_t) pc] = std::make_unique<ButtonAttachment> (processorRef.apvts, id, *keyToggles[(size_t) pc]);
     }
 
-    // ---- resizable with locked 1280 : 600 aspect -------------------------------------------
+    // ---- resizable with locked 1280 : 600 aspect ------------------------------------------
     aspectConstrainer = std::make_unique<juce::ComponentBoundsConstrainer>();
     aspectConstrainer->setFixedAspectRatio ((double) kDesignWidth / (double) kDesignHeight);
     setConstrainer (aspectConstrainer.get());
@@ -335,6 +670,46 @@ JasonParkPitchAudioProcessorEditor::~JasonParkPitchAudioProcessorEditor()
 {
     stopTimer();
     setConstrainer (nullptr);
+}
+
+//==============================================================================
+void JasonParkPitchAudioProcessorEditor::applyScaleToNotes()
+{
+    auto* keyP   = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramKey));
+    auto* scaleP = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramScale));
+    if (keyP == nullptr || scaleP == nullptr)
+        return;
+
+    const uint32_t mask = jpitch::scaleMask (keyP->getIndex(), scaleP->getIndex());
+    for (int pc = 0; pc < kNumKeys; ++pc)
+    {
+        const juce::String id = juce::String (JasonParkPitchAudioProcessor::paramNotePrefix) + juce::String (pc);
+        if (auto* np = processorRef.apvts.getParameter (id))
+        {
+            const bool on = ((mask >> pc) & 1u) != 0;
+            np->beginChangeGesture();
+            np->setValueNotifyingHost (on ? 1.0f : 0.0f);
+            np->endChangeGesture();
+        }
+        if (keyToggles[(size_t) pc] != nullptr)
+            keyToggles[(size_t) pc]->repaint();
+    }
+}
+
+void JasonParkPitchAudioProcessorEditor::syncKeyScaleNotes()
+{
+    auto* keyP   = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramKey));
+    auto* scaleP = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (JasonParkPitchAudioProcessor::paramScale));
+    if (keyP == nullptr || scaleP == nullptr)
+        return;
+
+    const int k = keyP->getIndex(), s = scaleP->getIndex();
+    if (k != lastKeyIdxCached || s != lastScaleIdxCached)
+    {
+        lastKeyIdxCached = k;
+        lastScaleIdxCached = s;
+        applyScaleToNotes();
+    }
 }
 
 //==============================================================================
@@ -363,20 +738,10 @@ void JasonParkPitchAudioProcessorEditor::timerCallback()
 
     repaintDesign (86.0f, 96.0f, 1108.0f, 254.0f);       // OLED bezel + glass
 
-    // ---- keyboard: which pitch classes are in the current scale ----
-    const int mask = processorRef.getScaleMask();
-    if (mask != 0 && mask != scaleMaskCached)
-    {
-        scaleMaskCached = mask;
-        for (int pc = 0; pc < kNumKeys; ++pc)
-        {
-            auto& key = *keyToggles[(size_t) pc];
-            const bool in = ((mask >> pc) & 1) != 0;
-            if (key.inScale != in) { key.inScale = in; key.repaint(); }
-        }
-    }
+    // ---- KEY / SCALE changed (UI or automation) -> rewrite the note switches ----
+    syncKeyScaleNotes();
 
-    // ---- bypass jewel lamp + lever ----
+    // ---- bypass jewel lamp + switch ----
     bool bypassed = lastBypassState;
     if (auto* v = processorRef.apvts.getRawParameterValue (JasonParkPitchAudioProcessor::paramBypass))
         bypassed = v->load() > 0.5f;
@@ -384,10 +749,9 @@ void JasonParkPitchAudioProcessorEditor::timerCallback()
     {
         lastBypassState = bypassed;
         repaintDesign (kBypassLampX - 40.0f, kBypassLampY - 40.0f, 80.0f, 80.0f);
-        if (bypassSwitch != nullptr) bypassSwitch->repaint();
     }
 
-    // ---- LOW-LATENCY LED + lever ----
+    // ---- LOW-LATENCY LED ----
     bool lowLat = lastLowLatState;
     if (auto* v = processorRef.apvts.getRawParameterValue (JasonParkPitchAudioProcessor::paramLowLatency))
         lowLat = v->load() > 0.5f;
@@ -395,8 +759,13 @@ void JasonParkPitchAudioProcessorEditor::timerCallback()
     {
         lastLowLatState = lowLat;
         repaintDesign (kLowLatLedX - 28.0f, kLowLatLedY - 28.0f, 56.0f, 56.0f);
-        if (lowLatencySwitch != nullptr) lowLatencySwitch->repaint();
     }
+
+    // ---- rotary switch rotation animation ----
+    if (bypassSwitch != nullptr && bypassSwitch->tickAnimation (1.0f / 30.0f))
+        bypassSwitch->repaint();
+    if (lowLatencySwitch != nullptr && lowLatencySwitch->tickAnimation (1.0f / 30.0f))
+        lowLatencySwitch->repaint();
 }
 
 //==============================================================================
@@ -431,12 +800,22 @@ void JasonParkPitchAudioProcessorEditor::resized()
     placeRect (*scaleSel,     kSelScaleX0, kSelY0, kSelScaleX1 - kSelScaleX0, kSelY1 - kSelY0);
     placeRect (*refPitchSel,  kSelRefX0,   kSelY0, kSelRefX1   - kSelRefX0,   kSelY1 - kSelY0);
 
-    // 12-note keyboard
-    const float kw = (kKeyX1 - kKeyX0 - kKeyGap * (float) (kNumKeys - 1)) / (float) kNumKeys;
-    for (int pc = 0; pc < kNumKeys; ++pc)
+    // ---- piano keyboard: white keys below, black keys overlapping on top (hit-test first)
+    const float whiteW = (kKeyX1 - kKeyX0 - kWhiteGap * (float) (kNumWhite - 1)) / (float) kNumWhite;
+    float whiteLeft[kNumWhite] {};
+    for (int wi = 0; wi < kNumWhite; ++wi)
     {
-        const float kx = kKeyX0 + (float) pc * (kw + kKeyGap);
-        placeRect (*keyToggles[(size_t) pc], kx, kKeyY0, kw, kKeyY1 - kKeyY0);
+        whiteLeft[wi] = kKeyX0 + (float) wi * (whiteW + kWhiteGap);
+        auto& key = *keyToggles[(size_t) kWhitePC[wi]];
+        placeRect (key, whiteLeft[wi], kKeyY0, whiteW, kKeyY1 - kKeyY0);
+    }
+    for (int bi = 0; bi < kNumBlack; ++bi)
+    {
+        const int wi = kBlackAfterWhite[bi];
+        const float boundary = whiteLeft[wi] + whiteW + kWhiteGap * 0.5f;
+        const float cx = boundary + kBlackOffset[bi] * whiteW;
+        auto& key = *keyToggles[(size_t) kBlackPC[bi]];
+        placeRect (key, cx - kBlackW * 0.5f, kKeyY0, kBlackW, kBlackH);
     }
 }
 
@@ -549,14 +928,14 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
     const bool live = voicedCached && hasTargetCached;
 
     // ---- left block: DETECTED note + cents ----
-    drawLeftText (g, 110.0f, 124.0f, "DETECTED", sansSemi (8.0f), kOledDim, 120.0f);
-    drawLeftText (g, 108.0f, 170.0f, live ? noteNameFromMidi ((int) std::lround (detectedMidiCached)) : juce::String ("-"),
-                  monoBold (52.0f), kOledAmber, 150.0f);
+    drawLeftText (g, 110.0f, 124.0f, "DETECTED", sansBold (9.4f), kOledDim, 120.0f);
+    drawLeftText (g, 108.0f, 168.0f, live ? noteNameFromMidi ((int) std::lround (detectedMidiCached)) : juce::String ("-"),
+                  monoBold (50.0f), kOledAmber, 150.0f);
     if (live)
     {
         const int centsInt = (int) std::lround (centsCached);
-        drawLeftText (g, 250.0f, 168.0f, (centsInt > 0 ? "+" : "") + juce::String (centsInt), monoBold (25.0f), kOledAmber, 90.0f);
-        drawLeftText (g, 330.0f, 172.0f, juce::String::fromUTF8 ("\xc2\xa2"), sansSemi (15.0f), kOledAmber, 30.0f);
+        drawLeftText (g, 250.0f, 166.0f, (centsInt > 0 ? "+" : "") + juce::String (centsInt), monoBold (25.0f), kOledAmber, 90.0f);
+        drawLeftText (g, 330.0f, 170.0f, juce::String::fromUTF8 ("\xc2\xa2"), sansBold (15.0f), kOledAmber, 30.0f);
     }
 
     // ---- cents needle bar (-50 .. +50 cents) ----
@@ -574,9 +953,9 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
             g.setColour (kOledDim.withAlpha (0.8f));
             g.fillRect (tx - 0.5f, kCentsBarY - 2.0f, 1.0f, kCentsBarH + 4.0f);
         }
-        drawLeftText (g, kCentsBarX0, kCentsBarY + kCentsBarH + 9.5f, "-50", sansPlain (6.4f), kOledDim, 40.0f);
-        drawCentredText (g, cxBar, kCentsBarY + kCentsBarH + 9.5f, "0", sansPlain (6.4f), kOledDim, 40.0f);
-        drawRightText (g, kCentsBarX1 + 4.0f, kCentsBarY + kCentsBarH + 9.5f, "+50", sansPlain (6.4f), kOledDim, 40.0f);
+        drawLeftText (g, kCentsBarX0, kCentsBarY + kCentsBarH + 10.5f, "-50", sansPlain (7.8f), kOledDim, 40.0f);
+        drawCentredText (g, cxBar, kCentsBarY + kCentsBarH + 10.5f, "0", sansPlain (7.8f), kOledDim, 40.0f);
+        drawRightText (g, kCentsBarX1 + 4.0f, kCentsBarY + kCentsBarH + 10.5f, "+50", sansPlain (7.8f), kOledDim, 40.0f);
 
         if (live)
         {
@@ -593,11 +972,11 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
     }
 
     // ---- TARGET note + IN TUNE pill ----
-    drawLeftText (g, 110.0f, 250.0f, "TARGET", sansSemi (8.0f), kOledDim, 120.0f);
-    drawLeftText (g, 108.0f, 272.0f, hasTargetCached ? noteNameFromMidi (targetMidiCached) : juce::String ("-"),
-                  monoBold (24.0f), kOledGreen, 90.0f);
+    drawLeftText (g, 110.0f, 246.0f, "TARGET", sansBold (9.4f), kOledDim, 120.0f);
+    drawLeftText (g, 108.0f, 267.0f, hasTargetCached ? noteNameFromMidi (targetMidiCached) : juce::String ("-"),
+                  monoBold (23.0f), kOledGreen, 90.0f);
     {
-        const juce::Rectangle<float> pill (196.0f, 258.0f, 78.0f, 18.0f);
+        const juce::Rectangle<float> pill (196.0f, 254.0f, 78.0f, 18.0f);
         const bool inTune = live && std::fabs (outputCentsCached) < 5.0;
         juce::ColourGradient pg (inTune ? juce::Colour (0xff284a1e) : juce::Colour (0xff2a2a1c),
                                  0.0f, pill.getY(), inTune ? juce::Colour (0xff182e12) : juce::Colour (0xff1a1a12),
@@ -607,15 +986,14 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
         g.setColour (kOledGreen.withAlpha (inTune ? 0.75f : 0.22f));
         g.drawRoundedRectangle (pill, 9.0f, 0.8f);
         paintLed (g, { pill.getX() + 12.0f, pill.getCentreY() }, 2.6f, kLedGreen, inTune);
-        drawCentredText (g, pill.getCentreX() + 6.0f, pill.getCentreY() + 0.4f, "IN TUNE", sansSemi (7.4f),
+        drawCentredText (g, pill.getCentreX() + 6.0f, pill.getCentreY() + 0.4f, "IN TUNE", sansBold (8.6f),
                          inTune ? kOledGreen : kOledDim.withAlpha (0.6f), 60.0f);
     }
 
     // ---- pitch trace panel ----
     {
         const juce::Rectangle<float> panel (kTraceX0, kTraceY0, kTraceX1 - kTraceX0, kTraceY1 - kTraceY0);
-        juce::ColourGradient bg (juce::Colour (0xff10140d), 0.0f, panel.getY(),
-                                 juce::Colour (0xff090c08), 0.0f, panel.getBottom(), false);
+        juce::ColourGradient bg (juce::Colour (0xff10140d), 0.0f, panel.getY(), juce::Colour (0xff090c08), 0.0f, panel.getBottom(), false);
         g.setGradientFill (bg);
         g.fillRoundedRectangle (panel, 6.0f);
         g.setColour (juce::Colour (0xff96783e).withAlpha (0.45f));
@@ -628,9 +1006,9 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
             const float gy = kTraceMidY - (float) cval / 50.0f * kTraceHalf;
             g.setColour (juce::Colour (0xffaa8c50).withAlpha (cval == 0 ? 0.55f : 0.22f));
             g.fillRect (plotX0 - 4.0f, gy - 0.35f, plotX1 - plotX0 + 8.0f, 0.7f);
-            if (cval == 50)  drawLeftText (g, kTraceX0 + 6.0f, gy, "+50", sansPlain (6.4f), kOledDim, 30.0f);
-            if (cval == 0)   drawLeftText (g, kTraceX0 + 6.0f, gy, "0", sansPlain (6.4f), kOledDim, 30.0f);
-            if (cval == -50) drawLeftText (g, kTraceX0 + 6.0f, gy, "-50", sansPlain (6.4f), kOledDim, 30.0f);
+            if (cval == 50)  drawLeftText (g, kTraceX0 + 6.0f, gy, "+50", sansPlain (7.8f), kOledDim, 30.0f);
+            if (cval == 0)   drawLeftText (g, kTraceX0 + 6.0f, gy, "0", sansPlain (7.8f), kOledDim, 30.0f);
+            if (cval == -50) drawLeftText (g, kTraceX0 + 6.0f, gy, "-50", sansPlain (7.8f), kOledDim, 30.0f);
         }
         for (int k = 1; k < 8; ++k)
         {
@@ -638,11 +1016,11 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
             g.setColour (juce::Colour (0xffaa8c50).withAlpha (0.14f));
             g.fillRect (gx - 0.3f, kTraceY0 + 8.0f, 0.6f, kTraceY1 - kTraceY0 - 16.0f);
         }
-        drawLeftText (g, kTraceX0 + 30.0f, kTraceY0 + 11.0f, "PITCH TRACE", sansSemi (7.2f), kOledDim, 100.0f);
-        paintLed (g, { kTraceX1 - 74.0f, kTraceY0 + 11.0f }, 2.2f, kOledAmber, true);
-        paintLed (g, { kTraceX1 - 34.0f, kTraceY0 + 11.0f }, 2.2f, kOledGreen, true);
-        drawLeftText (g, kTraceX1 - 68.0f, kTraceY0 + 11.5f, "in", sansPlain (6.8f), kOledDim, 24.0f);
-        drawLeftText (g, kTraceX1 - 28.0f, kTraceY0 + 11.5f, "out", sansPlain (6.8f), kOledDim, 28.0f);
+        drawLeftText (g, kTraceX0 + 30.0f, kTraceY0 + 12.0f, "PITCH TRACE", sansBold (8.8f), kOledDim, 100.0f);
+        paintLed (g, { kTraceX1 - 74.0f, kTraceY0 + 12.0f }, 2.4f, kOledAmber, true);
+        paintLed (g, { kTraceX1 - 34.0f, kTraceY0 + 12.0f }, 2.4f, kOledGreen, true);
+        drawLeftText (g, kTraceX1 - 68.0f, kTraceY0 + 12.5f, "in", sansPlain (8.0f), kOledDim, 24.0f);
+        drawLeftText (g, kTraceX1 - 28.0f, kTraceY0 + 12.5f, "out", sansPlain (8.0f), kOledDim, 28.0f);
 
         // traces (history is chronological; 1000 = no target / unvoiced)
         auto drawTrace = [&] (const std::array<float, JasonParkPitchAudioProcessor::kHistLen>& data, juce::Colour colour)
@@ -674,26 +1052,26 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
 
     // ---- right block: target, shift / latency / detect read-outs, confidence ----
     const float rx = 902.0f;
-    drawLeftText (g, rx, 124.0f, "TARGET NOTE", sansSemi (8.0f), kOledDim, 120.0f);
+    drawLeftText (g, rx, 124.0f, "TARGET NOTE", sansBold (9.4f), kOledDim, 120.0f);
     drawLeftText (g, rx - 2.0f, 168.0f, hasTargetCached ? noteNameFromMidi (targetMidiCached) : juce::String ("-"),
                   monoBold (40.0f), kOledGreen, 130.0f);
 
     {
         const float shiftCents = (float) (shiftCached * 100.0);
         const juce::String shiftStr = juce::String ("SHIFT  ") + (shiftCents > 0.05f ? "+" : "") + juce::String (shiftCents, 1) + juce::String::fromUTF8 (" \xc2\xa2");
-        drawLeftText (g, rx, 202.0f, shiftStr, monoBold (11.5f), kOledAmber, 270.0f);
+        drawLeftText (g, rx, 201.0f, shiftStr, monoBold (13.2f), kOledAmber, 280.0f);
 
         const juce::String latStr = "LATENCY  " + juce::String (latencyMsCached, 1) + " ms / " + juce::String (latencySamplesCached);
-        drawLeftText (g, rx, 220.0f, latStr, monoBold (11.5f), kOledAmber, 270.0f);
+        drawLeftText (g, rx, 222.0f, latStr, monoBold (13.2f), kOledAmber, 280.0f);
 
         const juce::String hzStr = live ? "DETECT " + juce::String (detectedHzCached, 1) + " Hz"
                                         : juce::String ("DETECT   ---   Hz");
-        drawLeftText (g, rx, 238.0f, hzStr, monoBold (11.5f), kOledAmber, 270.0f);
+        drawLeftText (g, rx, 243.0f, hzStr, monoBold (13.2f), kOledAmber, 280.0f);
     }
 
     // confidence bar
     {
-        const juce::Rectangle<float> cb (rx + 44.0f, 254.0f, 226.0f, 9.0f);
+        const juce::Rectangle<float> cb (rx + 44.0f, 258.0f, 226.0f, 9.0f);
         g.setColour (juce::Colour (0xff2c2616));
         g.fillRoundedRectangle (cb, 4.0f);
         const float conf = juce::jlimit (0.0f, 1.0f, (float) confidenceCached);
@@ -704,12 +1082,12 @@ void JasonParkPitchAudioProcessorEditor::paintDisplay (juce::Graphics& g) const
             g.setGradientFill (fg);
             g.fillRoundedRectangle (cb.withWidth (juce::jmax (4.0f, cb.getWidth() * conf)).reduced (1.0f), 3.5f);
         }
-        drawLeftText (g, rx, 258.5f, "CONF", sansSemi (7.2f), kOledDim, 40.0f);
+        drawLeftText (g, rx, 262.5f, "CONF", sansBold (8.8f), kOledDim, 40.0f);
     }
 
     // VOICED lamp
     paintLed (g, { 1156.0f, 126.0f }, 3.4f, kLedGreen, voicedCached);
-    drawRightText (g, 1146.0f, 126.5f, "VOICED", sansSemi (7.2f), kOledDim, 60.0f);
+    drawRightText (g, 1146.0f, 126.5f, "VOICED", sansBold (8.8f), kOledDim, 60.0f);
 }
 
 //==============================================================================

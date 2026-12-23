@@ -1041,6 +1041,181 @@ static void testRealPhrase (double sr)
 }
 
 //------------------------------------------------------------------------------
+/** Maximum |x[i] - x[i-1]| over [a, b): the crispest indicator of a click / pop. */
+static double maxAbsStep (const std::vector<float>& x, size_t a, size_t b)
+{
+    if (b > x.size()) b = x.size();
+    double m = 0.0;
+    for (size_t i = std::max<size_t> (1, a); i < b; ++i)
+        m = std::max (m, std::fabs ((double) x[i] - (double) x[i - 1]));
+    return m;
+}
+
+static double peakOf (const std::vector<float>& x, size_t a, size_t b)
+{
+    if (b > x.size()) b = x.size();
+    double p = 0.0;
+    for (size_t i = a; i < b; ++i) p = std::max (p, (double) std::fabs (x[i]));
+    return p;
+}
+
+/** Vocal-like harmonic burst (8 harmonics, formant-ish envelope around 800 Hz). */
+static std::vector<float> makeVocalBurst (double hz, double sr, size_t n, double amp = 0.30)
+{
+    std::vector<float> v (n, 0.0f);
+    for (int k = 1; k <= 8; ++k)
+    {
+        const double f = hz * (double) k;
+        if (f > 0.40 * sr) break;
+        const double env = 1.0 / (1.0 + std::pow ((f - 800.0) / 260.0, 2.0)) + 0.08;
+        const double a = amp * env;
+        const double ph = 0.5 * (double) (k * k);
+        for (size_t i = 0; i < n; ++i)
+            v[i] += (float) (a * std::sin (2.0 * kPi * f * (double) i / sr + ph));
+    }
+    return v;
+}
+
+static void testAttackTransient (double sr)
+{
+    std::printf ("[15] attack transient - sudden voiced onset / re-onset / bypass switch (no click)\n");
+
+    // (a) 0.25 s silence, then a sudden voiced burst (sine / vocal-like complex)
+    auto onsetCase = [&] (const char* name, double hz, bool complex, Parameters pIn, bool lowLat = true)
+    {
+        const size_t n0 = (size_t) (0.25 * sr), n1 = (size_t) (0.75 * sr);
+        std::vector<float> sig (n1, 0.0f);
+        std::vector<float> b = complex ? makeVocalBurst (hz, sr, n1 - n0)
+                                       : makeSine (hz, sr, 0.50, 0.5);
+        for (size_t i = n0; i < n1; ++i) sig[i] = b[i - n0];
+
+        Parameters p = pIn; p.lowLatency = lowLat;
+        Runner run; run.init (sr, kAltoTenor, lowLat);
+        RunResult r = run.run (sig, p);
+
+        // the input's own steepest sample step in the onset region (includes its attack)
+        const double dIn = maxAbsStep (sig, n0 - 2, n1);
+        // steepest output step during the attack + first 80 ms of the note
+        const double dOutOnset = maxAbsStep (r.out, n0 - 2, n0 + (size_t) (0.08 * sr));
+        const double dOutSteady = maxAbsStep (r.out, (size_t) (0.50 * sr), n1);
+        const double ref = std::max (dIn, dOutSteady);
+        char line[192];
+        std::snprintf (line, sizeof line, "    %-34s max|dIn| %.4f | onset max|dOut| %.4f | steady %.4f | ratio %.2fx",
+                       name, dIn, dOutOnset, dOutSteady, dOutOnset / std::max (1e-9, ref));
+        std::printf ("%s\n", line);
+        check (allFinite (r.out), std::string (name) + ": finite");
+        check (dOutOnset <= 1.35 * ref + 1e-4, std::string (name) + ": onset has no sample-jump click (<= 1.35x signal step)");
+    };
+
+    const double fA3 = 220.0;
+    {
+        Parameters p = defaultParams(); p.retuneMs = 5.0; p.humanize = 0.0;
+        onsetCase ("sine A3 in-tune, retune 5 ms", fA3, false, p);
+        onsetCase ("sine A3+40c -> A3, retune 5 ms", midiToHz (57.4), false, p);
+        Parameters ph = p; ph.retuneMs = 0.0;
+        onsetCase ("sine A3+40c hard tune (0 ms)", midiToHz (57.4), false, ph);
+        Parameters p50 = p; p50.retuneMs = 50.0;
+        onsetCase ("sine A3+40c retune 50 ms (default)", midiToHz (57.4), false, p50);
+        onsetCase ("vocal burst A3+40c, retune 5 ms", midiToHz (57.4), true, p);
+        Parameters p5 = p; p5.transposeSt = 5;
+        onsetCase ("vocal burst A3 transpose +5 st", fA3, true, p5);
+        onsetCase ("sine A3+40c, Low-Latency OFF", midiToHz (57.4), false, p, false);
+        Parameters pMix = p; pMix.mix = 100.0;
+        onsetCase ("vocal burst A3-35c -> A3", midiToHz (56.65), true, pMix);
+    }
+
+    // (b) re-onset after a short gap: tone -> 50 ms of silence (phase-continuous) -> tone
+    {
+        const size_t n = (size_t) (0.90 * sr);
+        std::vector<float> sig = makeSine (fA3, sr, 0.90, 0.5);   // 220 Hz: 0.45 s = 99 whole periods
+        for (size_t i = (size_t) (0.40 * sr); i < (size_t) (0.45 * sr); ++i) sig[i] = 0.0f;
+        Parameters p = defaultParams(); p.retuneMs = 5.0;
+        Runner run; run.init (sr, kAltoTenor, true);
+        RunResult r = run.run (sig, p);
+        const size_t gapEnd = (size_t) (0.45 * sr);
+        const double dIn = maxAbsStep (sig, gapEnd - 2, gapEnd + (size_t) (0.08 * sr));
+        const double dOut = maxAbsStep (r.out, gapEnd - 2, gapEnd + (size_t) (0.08 * sr));
+        const double dSteady = maxAbsStep (r.out, (size_t) (0.65 * sr), n);
+        const double ref = std::max (dIn, dSteady);
+        std::printf ("    %-34s max|dIn| %.4f | re-onset max|dOut| %.4f | steady %.4f | ratio %.2fx\n",
+                     "tone -> 50 ms gap -> tone", dIn, dOut, dSteady, dOut / std::max (1e-9, ref));
+        check (dOut <= 1.35 * ref + 1e-4, "re-onset after a gap has no click (<= 1.35x signal step)");
+    }
+
+    // (c) bypass -> active switch mid-note (smooth cross-fade, no click)
+    {
+        const double f = midiToHz (57.4);
+        std::vector<float> sig = makeSine (f, sr, 0.60, 0.5);
+        Parameters p = defaultParams(); p.retuneMs = 5.0;
+        Runner run; run.init (sr, kAltoTenor, true);
+        RunResult r = run.run (sig, p);
+        // second pass: same engine, bypass flips true -> false at 0.30 s
+        PitchCorrectorDsp d; d.prepare (sr); d.configure (kAltoTenor, true);
+        std::vector<float> out (sig.size(), 0.0f);
+        const size_t flip = (size_t) (0.30 * sr);
+        for (size_t off = 0; off < sig.size(); off += 64)
+        {
+            const int m = (int) std::min<size_t> (64, sig.size() - off);
+            std::vector<float> L (64, 0.0f), R (64, 0.0f);
+            for (int i = 0; i < m; ++i) L[(size_t) i] = sig[off + (size_t) i];
+            Parameters q = p; q.bypass = (off + (size_t) m <= flip);
+            float* ch[2] { L.data(), R.data() };
+            d.processBlock (ch, 1, m, q);
+            for (int i = 0; i < m; ++i) out[off + (size_t) i] = L[(size_t) i];
+        }
+        const double dIn = maxAbsStep (sig, flip - 2, flip + (size_t) (0.02 * sr));
+        const double dOut = maxAbsStep (out, flip - 2, flip + (size_t) (0.02 * sr));
+        const double dSteady = maxAbsStep (r.out, (size_t) (0.45 * sr), (size_t) (0.60 * sr));
+        const double ref = std::max (dIn, dSteady);
+        std::printf ("    %-34s max|dIn| %.4f | switch max|dOut| %.4f | steady %.4f | ratio %.2fx\n",
+                     "bypass -> active mid-note", dIn, dOut, dSteady, dOut / std::max (1e-9, ref));
+        check (dOut <= 1.35 * ref + 1e-4, "bypass -> active cross-fade has no click (<= 1.35x signal step)");
+    }
+}
+
+//------------------------------------------------------------------------------
+static void testUnityGain (double sr)
+{
+    std::printf ("[16] unity gain - output RMS / peak match the input (0 / +2 / -3 / +5 st; sine + complex)\n");
+    const double f0 = 220.0;
+    const size_t n = (size_t) (1.50 * sr);
+    const std::vector<float> sine = makeSine (f0, sr, 1.50, 0.5);
+    const std::vector<float> cplx = makeComplex (f0, sr, 1.50, 6, 0.4);
+
+    const int shifts[] = { 0, 2, -3, 5 };
+    double worstRmsDb = 0.0, worstPeakDb = 0.0;
+    for (int st : shifts)
+    {
+        for (int kind = 0; kind < 2; ++kind)
+        {
+            Parameters p = defaultParams();
+            p.retuneMs = 5.0; p.scale = kChromatic; p.transposeSt = st;
+            Runner run; run.init (sr, kAltoTenor, true);
+            RunResult r = run.run (kind == 0 ? sine : cplx, p);
+
+            const size_t a = (size_t) (0.70 * sr), b = n;      // settled (adaptive meter + gain converged)
+            const double ri = rmsOf (kind == 0 ? sine : cplx, a, b), ro = rmsOf (r.out, a, b);
+            const double pi = peakOf (kind == 0 ? sine : cplx, a, b), po = peakOf (r.out, a, b);
+            const double rmsDb = 20.0 * std::log10 (std::max (1e-12, ro / ri));
+            const double peakDb = 20.0 * std::log10 (std::max (1e-12, po / pi));
+            worstRmsDb = std::max (worstRmsDb, std::fabs (rmsDb));
+            worstPeakDb = std::max (worstPeakDb, std::fabs (peakDb));
+            std::printf ("    %-7s %+2d st: RMS %+.2f dB (in %.4f out %.4f) | peak %+.2f dB (in %.3f out %.3f)\n",
+                         kind == 0 ? "sine" : "complex", st, rmsDb, ri, ro, peakDb, pi, po);
+            char nm[128];
+            std::snprintf (nm, sizeof nm, "%s %+d st: output RMS == input RMS within +-0.3 dB",
+                           kind == 0 ? "sine" : "complex", st);
+            check (std::fabs (rmsDb) <= 0.3, nm);
+            std::snprintf (nm, sizeof nm, "%s %+d st: output peak within %.1f dB of input peak",
+                           kind == 0 ? "sine" : "complex", st, kind == 0 ? 0.7 : 1.6);
+            check (std::fabs (peakDb) <= (kind == 0 ? 0.7 : 1.6), nm);
+            check (allFinite (r.out), std::string (kind == 0 ? "sine" : "complex") + " unity-gain output finite");
+        }
+    }
+    std::printf ("    worst RMS error %.2f dB (limit 0.30) | worst peak error %.2f dB\n", worstRmsDb, worstPeakDb);
+}
+
+//------------------------------------------------------------------------------
 static int makeLatency (int inputType, double sr, bool lowLat)
 {
     PitchCorrectorDsp d; d.prepare (sr);
@@ -1097,6 +1272,8 @@ int main()
     testBlockSizeAndMonoStereo (sr);
     testRealPhrase (sr);
     testCpuLoad (sr);
+    testAttackTransient (sr);
+    testUnityGain (sr);
 
     std::printf ("======================================================================\n");
     std::printf (" RESULT: %d checks passed, %d failed\n", gPass, gFail);
