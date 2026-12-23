@@ -357,7 +357,7 @@ void JasonParkPitchAudioProcessorEditor::ToggleSwitch::paintButton (juce::Graphi
         {
             juce::Path p;
             const auto a = P (2.0f, -kSwitchLineHalfW) + off;
-            const auto b = P (kSwitchBarHalfLen - 4.0f, -kSwitchLineHalfW) + off;
+            const auto b = P (kSwitchBarHalfLen - 2.0f, -kSwitchLineHalfW) + off;
             p.startNewSubPath (a);
             p.lineTo (b);
             p.lineTo (b + juce::Point<float> (nx * 2.0f * hw, ny * 2.0f * hw));
@@ -518,19 +518,17 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
     backgroundImage = juce::ImageCache::getFromMemory (BinaryData::panel_bg_png,       BinaryData::panel_bg_pngSize);
     signatureImage  = juce::ImageCache::getFromMemory (BinaryData::signature_dark_png, BinaryData::signature_dark_pngSize);
 
-    // ---- five WA-2A style rotary knobs ------------------------------------------------
+    // ---- four WA-2A style rotary knobs (no MIX: the engine is always 100 % wet) -------
     retuneKnob  = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     humanizeKnob= std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     vibratoKnob = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
     formantKnob = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
-    mixKnob     = std::make_unique<KnobSlider> (kDialMinDeg, kDialMaxDeg);
 
-    // double click returns to the printed default (50 / 0 / 0 / 0 / 100)
+    // double click returns to the printed default (50 / 0 / 0 / 0)
     retuneKnob  ->setDoubleClickReturnValue (true,  50.0);
     humanizeKnob->setDoubleClickReturnValue (true,   0.0);
     vibratoKnob ->setDoubleClickReturnValue (true,   0.0);
     formantKnob ->setDoubleClickReturnValue (true,   0.0);
-    mixKnob     ->setDoubleClickReturnValue (true, 100.0);
 
     // Ctrl/Cmd + left click snaps any knob to 0 (formal gesture + parameter notification)
     auto wireCtrlZero = [this] (KnobSlider& knob, const char* paramId)
@@ -549,9 +547,8 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
     wireCtrlZero (*humanizeKnob, JasonParkPitchAudioProcessor::paramHumanize);
     wireCtrlZero (*vibratoKnob,  JasonParkPitchAudioProcessor::paramVibrato);
     wireCtrlZero (*formantKnob,  JasonParkPitchAudioProcessor::paramFormantShift);
-    wireCtrlZero (*mixKnob,      JasonParkPitchAudioProcessor::paramMix);
 
-    for (auto* knob : { retuneKnob.get(), humanizeKnob.get(), vibratoKnob.get(), formantKnob.get(), mixKnob.get() })
+    for (auto* knob : { retuneKnob.get(), humanizeKnob.get(), vibratoKnob.get(), formantKnob.get() })
         addAndMakeVisible (*knob);
 
     // ---- rotary OFF / ON switches ------------------------------------------------------
@@ -567,7 +564,6 @@ JasonParkPitchAudioProcessorEditor::JasonParkPitchAudioProcessorEditor (JasonPar
     humanizeAttachment= std::make_unique<SliderAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramHumanize,    *humanizeKnob);
     vibratoAttachment = std::make_unique<SliderAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramVibrato,     *vibratoKnob);
     formantAttachment = std::make_unique<SliderAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramFormantShift,*formantKnob);
-    mixAttachment     = std::make_unique<SliderAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramMix,         *mixKnob);
     bypassAttachment  = std::make_unique<ButtonAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramBypass,      *bypassSwitch);
     lowLatencyAttachment = std::make_unique<ButtonAttachment> (processorRef.apvts, JasonParkPitchAudioProcessor::paramLowLatency, *lowLatencySwitch);
 
@@ -790,7 +786,6 @@ void JasonParkPitchAudioProcessorEditor::resized()
     placeBox (*humanizeKnob, kHumanizeX, kKnobY, kKnobBox, kKnobBox);
     placeBox (*vibratoKnob,  kVibratoX,  kKnobY, kKnobBox, kKnobBox);
     placeBox (*formantKnob,  kFormantX,  kKnobY, kKnobBox, kKnobBox);
-    placeBox (*mixKnob,      kMixX,      kKnobY, kKnobBox, kKnobBox);
 
     placeBox (*bypassSwitch,     kBypassToggleX, kBypassToggleY, kToggleBox, kToggleBox);
     placeBox (*lowLatencySwitch, kLowLatToggleX, kLowLatToggleY, kToggleBox, kToggleBox);

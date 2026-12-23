@@ -1,4 +1,4 @@
-# JasonPark Pitch-01 — Feelghood Edition  (v1.1)
+# JasonPark Pitch-01 — Feelghood Edition  (v1.2)
 
 **Ultra-low-latency real-time vocal pitch corrector for Windows (VST3, 64-bit).**
 100 % clean-room design and code — only public-domain DSP standards (YIN / CMND pitch
@@ -28,21 +28,68 @@ dark recessed bezels, black hex-socket screws, `Jasonpark` script + red
 | **FORMANT** | −4 … +4 st | **0 st** (red default mark) | Fine formant shift (grain read-rate ×2^(st/12)) |
 | **FORMANT PRESERVE** (parameter `formantPreserve`, default **on**) | on / off | on | On: within ±2 semitones (the pitch-correction range) the grains are copied without resampling, so formants stay put; the part of a Transpose beyond ±2 st is resampled (see §5). Off: the whole shift is resampled and formants follow the pitch |
 | **TRANSPOSE** (`transpose`, ±12 st) | −12 … +12 st | 0 st | Transposes the target |
-| **MIX** | 0 – 100 % | **100 %** (red default mark) | Linear dry/wet mix (50 % is exactly 0.5·dry + 0.5·wet, verified to 3e−8) |
+| ~~MIX~~ | — | — | **Removed from the panel** — the engine is always 100 % wet (the legacy `mix` APVTS parameter stays only so old sessions load; its value is ignored) |
 | **BYPASS** | OFF / ON (black rotary switch) | OFF (active, red jewel lit) | Bit-exact delayed dry signal, wet engine idle |
 | **LOW-LATENCY** | OFF / ON (black rotary switch) | ON (green LED lit) | On: latency = 1.25 periods of the band's lowest note; Off: 2 periods (more headroom, longer grain support) |
 
 **Knob gestures** — every knob: **Ctrl (Cmd) + left click = 0**, **double click = printed
-default** (50 / 0 / 0 / 0 / 100 — the default numeral & tick are printed in RED on
+default** (50 / 0 / 0 / 0 — the default numeral & tick are printed in RED on
 the gold plate). Ctrl+click uses a formal `beginChangeGesture` →
 `setValueNotifyingHost` → `endChangeGesture` on the APVTS parameter.
 
-### v1.1 engine fixes (user feedback after real Cubase testing)
+The **four knobs** (RETUNE SPEED · HUMANIZE · FLEX / VIBRATO · FORMANT) are evenly
+spaced (220 design px: x = 310 / 530 / 750 / 970) and symmetric about the panel
+centre; their captions and the BYPASS / LOW-LATENCY captions sit right above the
+top tick numerals / OFF-ON labels (6–10 px gap).
+
+### v1.2 engine fixes (flutter / quality surgery after real Cubase listening)
+
+* **Flutter root cause (fixed): epoch peak-picking** — v1.1 chose each input pitch
+  mark as the *highest waveform peak* within ±0.3 period. On a formant vowel the
+  waveform has several near-equal lobes per period (F1 ringing) and their heights
+  drift with vibrato, so the mark hopped between lobes: measured on a source-filter
+  vowel (glottal pulse → F1..F4, ±28 ¢ drift, ±18 ¢ vibrato, breath) the v1.1
+  output had **56 phase slips in 2 s (up to 119° per period) and a 102-cent
+  p10–p90 pitch spread at +0.35 st** — the audible "떨림". v1.2 locks each mark by
+  **normalised cross-correlation** with the previous epoch (integer lag) and
+  refines to the nearest waveform peak (parabolic sub-sample). Same signal now:
+  **0 phase slips, 18–19 cent spread at every shift** (0 / +0.35 / −0.50 / +1.5 /
+  +3.0 st).
+* **YIN period jitter (fixed): 5-frame median + octave guard + light smoothing** —
+  the detected period used to wobble every hop (1.33 ms), which directly wobbled
+  the grain spacing. A 5-frame median with an octave-jump guard (re-anchors after
+  4 outliers) and a 2.5 ms 1-pole now drives the shifter.
+* **Dry/wet gate chatter (fixed): Schmitt trigger + 80 ms hangover** — v1.1 closed
+  the gate on the first frame with CMND > 0.45 or a 4 kHz share > 45 %, so a real
+  vocal's ambiguous frames flickered dry↔wet every few ms (the "같이 섞여서 나오는
+  느낌"). v1.2 opens at CMND < 0.30, **coasts on the last pitch for 80 ms** on
+  ambiguous frames, and closes only on a *confirmed sibilant* (2 consecutive hops:
+  > 45 % above 4 kHz AND < 30 % below 1.2 kHz AND CMND ≥ 0.55), 20 ms of silence or
+  80 ms of ambiguity. Test: a 60 ms ambiguous gap inside a vowel → v1.1 opened the
+  gate twice (chatter 1, voiced 0.952), v1.2 once (0 chatter, voiced 1.000).
+* **Always 100 % wet — MIX knob removed** — no dry/wet mix in the DSP any more;
+  the delayed dry signal passes only while the voiced gate is closed (unvoiced /
+  sibilant) or BYPASS is ON. Dry leak at the input pitch in the vowel tests:
+  −59 … −63 dB (the residual is only the finite-window DFT floor).
+* **AM envelope ripple (2–40 Hz, peak-to-peak dB, AGC-flattened vowel)** — v1.1:
+  0.68 / **1.09** / 0.53 / 0.43 / 0.21 dB at 0 / +0.35 / −0.50 / +1.5 / +3.0 st;
+  v1.2: **0.18 / 0.26 / 0.31 / 0.43 / 0.23 dB** (all < 0.5 dB).
+* **Unity-gain servo slowed to 0.25 s** — the fast 60/100 ms servo of v1.1 was
+  inside the 2–40 Hz warble band; the same 1:1 RMS trim now runs at 0.25 s
+  (measured RMS error ≤ 0.06 dB on the standard tones, ≤ 0.19 dB on the vowel).
+* **UI** — MIX knob removed (4 knobs, symmetric), captions moved right above the
+  top tick numerals / OFF-ON labels, whitespace removed around the switch labels;
+  the BYPASS / LOW-LATENCY pointers and the red active jewel were re-verified:
+  **bypass OFF → pointer on OFF (225°) + red jewel lit (corrector active)**,
+  **bypass ON → pointer on ON (315°)**; **low-latency ON → pointer on ON + green
+  LED**; the labels sit exactly on the 225° / 315° pointer rays.
+
+### v1.1 engine fixes (still in)
 
 * **Click-free attack** — the dry→wet gate opens through a 6 ms cosine soft-engage
   ramp; the first (onset-clamped) grains no longer carry a truncated-window DC
   estimate (the grain mean is always taken over the complete natural window);
-  mix and bypass changes are smoothed (5 ms). Measured: silence → sudden voiced
+  bypass changes are smoothed (5 ms). Measured: silence → sudden voiced
   sine / vocal-like burst onset max sample step is **1.00–1.09× the signal's own
   step** (was **19×** before = audible pop); re-onset after a gap 1.01×; bypass →
   active switch 0.98×.
@@ -73,10 +120,13 @@ input ─► DC blocker (25 Hz TPT high-pass, double)
       │      → CMND (cumulative mean normalised difference)
       │      → first dip below 0.15, else global minimum; parabolic sub-sample refinement
       │      → voiced if: RMS > −65 dBFS, frame "settled", cmndMin < 0.30,
-      │        not sibilant (4 kHz band energy share ≤ 0.45), f in band
-      │      → voicing hangover 20 ms; instant drop on sibilant / cmnd > 0.45
+      │        not sibilant (4 kHz share > 0.45 AND 1.2 kHz share < 0.30 AND CMND > 0.55), f in band
+      │      → voicing gate (Schmitt trigger): opens on a voiced frame, coasts on the
+      │        last pitch for an 80 ms hangover on ambiguous frames, closes only on a
+      │        confirmed sibilant (2 hops), 20 ms of silence or 80 ms of ambiguity
       │
       ├─► control update every 64-sample hop (1.33 ms @ 48 kHz):
+      │      YIN period → 5-frame median + octave guard + 2.5 ms 1-pole smoothing
       │      m = 69 + 12·log2(f0 / A4ref)  → nearest allowed note (key/scale × noteMask)
       │      → 1-pole pitch-centre split at 3 Hz:  mSlow = LP(m),  pVib = clamp(m − mSlow, ±0.8 st)
       │      → Humanize: sustain ramp (starts after 0.10 s, full at 0.40 s)
@@ -89,17 +139,21 @@ input ─► DC blocker (25 Hz TPT high-pass, double)
       │
       └─► TD-PSOLA shifter (per sample):
              grain marks spaced tg; each grain is a windowed copy (read-rate ρ, Hermite
-             interpolation) of the input around a waveform epoch p selected as the latest
-             input period peak ≤ q = o − D − max(0, ρ−1)·S/2
-             window: Hann of support S = 2·tg (or a raised-cosine trapezoid of support
-             D − 4 when 2·tg does not fit); each grain's weighted mean is removed
+             interpolation) of the input around an epoch p: the latest tracked input
+             pitch mark ≤ q = o − D − max(0, ρ−1)·S/2.  A new mark is found by
+             normalised cross-correlation of the previous epoch's waveform template
+             (integer lag within ±22 % of one period) and refined to the nearest
+             waveform peak (parabolic sub-sample) — no peak-picking.
+             window: COLAs Hann of support S = 2·tg (or a raised-cosine trapezoid of
+             support D − 4 when 2·tg does not fit); each grain's weighted mean is removed
              (zero-mean grain → no DC leakage when hop ≠ input period; the mean is
              always taken over the complete natural window, even for an onset grain
              whose first samples were already in the past)
              overlap-add into a ring; wet = acc / Σw (weighted average), gated by a
-             6 ms cosine soft-engage ramp and smoothed mix / bypass cross-fades:
-             out = dry + mix·engage·ws·(wetGain·wet − dry),  ws = clamp(Σw, 0, 1)
-             wetGain = slow RMS servo (sqrt(dry² EMA / wet² EMA), 60/100 ms) → unity gain
+             6 ms cosine soft-engage ramp; ALWAYS 100 % wet (no mix):
+             out = dryDc + engage·ws·(wetGain·wet − dryDc),  ws = clamp(Σw, 0, 1)
+             (dryDc = delayed DC-blocked input — passes only while the gate is closed)
+             wetGain = SLOW unity-gain RMS servo (sqrt(dry² EMA / wet² EMA), 0.25 s) → 1:1
 ```
 
 **Why it is transparent when a note is already in tune:** the grain marks land on
@@ -107,11 +161,12 @@ the input period peaks (`o = p + D`) and the Hann-windowed copies with hop = inp
 period sum to the identical waveform; measured error of an in-tune note against the
 delayed input is **−42 … −95 dB**.
 
-**Voiced / unvoiced protection gate:** voice is only shifted while the detector
-reports a voiced frame. Sibilants (`ㅅ/ㅊ/ㅍ`, 4 kHz+ noise bursts ≥ 45 % energy share),
-breath and white noise drop the voicing **immediately** (no hangover) and pass as
-the untouched dry signal; measured residual during a sibilant burst / pure noise
-is exactly **0.0** (bit-identical to dry).
+**Voiced / unvoiced protection gate (v1.2):** voice is shifted while the Schmitt
+gate is open. A *confirmed sibilant* (`ㅅ/ㅊ/ㅍ`: > 45 % of the energy above 4 kHz,
+< 30 % below 1.2 kHz, and an aperiodic frame CMND ≥ 0.55 — 2 consecutive hops) and
+white noise close the gate and pass as the untouched dry signal (measured residual
+exactly **0.0**, bit-identical to dry); an ambiguous in-band consonant / breath
+frame coasts on the last pitch for up to **80 ms** instead of chattering dry/wet.
 
 ### Measured latency (reported with `setLatencySamples`)
 
@@ -145,7 +200,7 @@ zig c++ -std=c++20 -O2 -Wall -Wextra -I Source tests/dsp_test.cpp -o Pitch01DspT
 
 or with CMake: `cmake -B build -DJASONPARK_BUILD_TESTS=ON && cmake --build build --target Pitch01DspTest`
 
-**217 checks, 0 failures** (zig Clang 22, `-O2 -Wall -Wextra` → 0 errors, 0 warnings):
+**261 checks, 0 failures** (zig Clang 22, `-O2 -Wall -Wextra` → 0 errors, 0 warnings):
 
 | § | Test | Result |
 |---|---|---|
@@ -157,38 +212,44 @@ or with CMake: `cmake -B build -DJASONPARK_BUILD_TESTS=ON && cmake --build build
 | 6 | voiced / unvoiced gate | sibilant noise, white noise, sibilant burst inside a voiced note: max |out − dry| = **0.000**; voiced 220.00 Hz before/after |
 | 7 | FLEX / VIBRATO −12 / 0 / +12 dB | 25.1 / 46.7 / 90.0 cents for a ±50-cent input |
 | 8 | FORMANT preserve + fine shift | input centroid 790.8 Hz; transpose +5 st: ON 951.1 vs OFF 1055.9 Hz; +2 st (pure PSOLA range): ON 799.7 vs OFF 887.9 Hz; ON +4 st 1137.7, ON −4 st 762.8 Hz |
-| 9 | TRANSPOSE ±7 / ±5 / ±12 st, A4 442 Hz, mix 50 %, bypass | +7 → 329.63 Hz, −5 → 164.81, +12 → 440.00, −12 → 110.00; A4=442 ref in tune passes, A4=440 pulls 442→440; mix 50 % max dev 3e−8; bypass bit-exact |
+| 9 | TRANSPOSE ±7 / ±5 / ±12 st, A4 442 Hz, always 100 % wet, bypass | +7 → 329.63 Hz, −5 → 164.81, +12 → 440.00, −12 → 110.00; A4=442 ref in tune passes, A4=440 pulls 442→440; always wet: output 261.63 Hz, input-pitch leak **−88.9 dB**; bypass bit-exact |
 | 10 | measured latency + in-tune transparency (8 band/mode combos) | lag = reported (±1 smp); in-tune max error **−42 … −95 dB** |
 | 11 | NaN / Inf recovery, DC | all finite, recovers to 220.00 Hz; DC 0.3 in → 1.7e−14 out; zero-mean shifted tone DC **1.1e−9** |
 | 12 | block-size invariance (1 … 1024 samples) + stereo | pass |
 | 13 | synthetic vocal phrase (glides, vibrato, sibilants) | settles to ±4 cents inside the humanize depth; sibilant bursts untouched |
 | 14 | CPU: stereo, 10 s @ 48 kHz | **≈ 2 % of one core** (≈ 47× real time) — single-thread zig -O2 build, rough estimate |
 | 15 | **attack transient** (silence → sine / vocal-like burst, hard tune, retune 50 ms, transpose +5, Low-Latency OFF, gap re-onset, bypass→active) | onset max sample step **1.00–1.09×** the signal's own max step (click-free); re-onset 1.01×; bypass switch 0.98× |
-| 16 | **unity gain** (0 / +2 / −3 / +5 st; sine + complex tone) | output RMS == input RMS within **±0.06 dB** (limit ±0.3); peak −0.06 … +0.50 dB (sine), −1.3 … −1.5 dB (complex, formant-preserved PSOLA crest) |
+| 16 | **unity gain** (0 / +2 / −3 / +5 st; sine + complex tone) | output RMS == input RMS within **±0.06 dB** (limit ±0.3); peak −0.06 … +0.50 dB (sine), −1.3 … −1.4 dB (complex, formant-preserved PSOLA crest) |
+| 17 | **vocal quality** — source-filter vowel (glottal pulse → F1..F4; ±28 ¢ drift @0.35 Hz, ±18 ¢ vibrato @5.3 Hz, breath noise, AGC envelope) at 0 / +0.35 / −0.50 / +1.5 / +3.0 st | AM envelope ripple (2–40 Hz) **0.18 / 0.26 / 0.31 / 0.43 / 0.23 dB** (all < 0.5; v1.1 was 0.68 / 1.09 / 0.53 / 0.43 / 0.21); **0 phase slips** (v1.1: 68 total, 56 at +0.35 st, up to 119°/period); **0 gate chatter**; pitch p10–p90 17–20 ¢ (v1.1: 102 ¢ at +0.35 st); dry leak −59 … −63 dB; RMS 1:1 within 0.2 dB; finite, DC ~ 0 |
+| 17a | vocal range 150–450 Hz: D3 (146.8 Hz) and A4 (440 Hz), in tune / +0.35 st | AM ripple 0.13–0.29 dB, 0 phase slips, 0 chatter, pitch p10–p90 13–14 ¢ (v1.1 also passed these two pitches; the v1.1 flutter hit hardest around A3 220 Hz) |
+| 17b | vowel + 90 ms sibilant burst; vowel + 60 ms ambiguous in-band noise gap | burst interior bit-identical to dry, vowel 220 Hz before/after; ambiguous gap: gate openings **1** (chatter 0), voiced 1.000 (v1.1: 2 openings, voiced 0.952) |
 
 ---
 
 ## 4. UI preview
 
-`downloads/jasonpark_pitch01_ui_preview_v2.png` (2560 × 1200) — rendered by
+`downloads/jasonpark_pitch01_ui_preview_v3.png` (2560 × 1200) — rendered by
 `tools/make_preview.py` from the same design grid (1280 × 600) and the same
 coordinates the editor uses (`Source/PluginEditor.h`). State shown: Alto·Tenor,
 C Major, A4 = 440 Hz, detected A4 +12 ¢ → target A4, shift −12.0 ¢, latency
 11.4 ms / 547 smp, **defaults** RETUNE 50 ms, HUMANIZE 0 %, FLEX/VIBRATO 0 dB,
-FORMANT 0 st, MIX 100 % (pointers on the RED default numerals), BYPASS OFF
-(red jewel lit), LOW-LATENCY ON (green LED lit), C-major white keys lit.
+FORMANT 0 st (4 knobs, symmetric, pointers on the RED default numerals, no MIX),
+BYPASS OFF (pointer on the OFF label, red jewel lit), LOW-LATENCY ON (pointer on
+the ON label, green LED lit), C-major white keys lit.
 
-UI style (v1.1): bold dark-engraved sans text on the gold plate (#16120c with a
-pale lower highlight), WA-2A style black bakelite pointer knobs with brushed
-silver centre caps + white indicator lines + black fine tick rings, black
-bakelite rotary OFF/ON switches with a rotating ridge bar, and a real 1-octave
-piano keyboard (7 white keys + 5 overlapping black keys).
+UI style (v1.2): bold dark-engraved sans text on the gold plate (#16120c with a
+pale lower highlight), four WA-2A style black bakelite pointer knobs (x = 310 /
+530 / 750 / 970 design px) with brushed silver centre caps + white indicator
+lines + black fine tick rings, captions 6–10 px above the top tick numerals,
+black bakelite rotary OFF/ON switches whose white pointer bar lies on the exact
+225° (OFF) / 315° (ON) rays of the engraved labels, and a real 1-octave piano
+keyboard (7 white keys + 5 overlapping black keys).
 
 Tooling (all under `tools/`, reproducible):
 
 ```
 python3 tools/build_faceplate.py     # Resources/panel_bg.png (2048 x 960 gold faceplate)
-python3 tools/make_preview.py        # downloads/jasonpark_pitch01_ui_preview_v2.png
+python3 tools/make_preview.py        # downloads/jasonpark_pitch01_ui_preview_v3.png
 ```
 
 ---
@@ -244,7 +305,7 @@ scratch/vst3-pitch-01/
 │   ├── panel_bg.png                2048 x 960 antique-gold faceplate (built by tools/build_faceplate.py)
 │   ├── toggle_lever.png            (v1.0 chrome toggle lever sprite, no longer used)
 │   └── signature_dark.png          Jasonpark script autograph
-├── tests/dsp_test.cpp              217-check numeric verification harness
+├── tests/dsp_test.cpp              261-check numeric verification harness
 └── tools/
     ├── build_faceplate.py          faceplate builder (gold ramp, screws, engraved text, WA-2A dials)
     └── make_preview.py             UI preview renderer (mirrors the editor: piano keys, WA-2A knobs, rotary switches)

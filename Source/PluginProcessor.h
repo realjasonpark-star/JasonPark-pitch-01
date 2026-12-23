@@ -21,7 +21,7 @@
       * 12-note key/scale quantiser with individual note Remove/Bypass switches
       * RETUNE SPEED (0-400 ms), HUMANIZE (sustained notes keep natural drift),
         FLEX / VIBRATO (-12..+12 dB), FORMANT (preserve + fine shift),
-        A4 reference (430-450 Hz), TRANSPOSE (-12..+12 st), MIX, BYPASS and
+        A4 reference (430-450 Hz), TRANSPOSE (-12..+12 st), BYPASS and
         LOW-LATENCY (1.25 periods vs 2 periods of the band's lowest note)
 
     The complete DSP lives in PitchDsp.h (juce-free, 64-bit double, shared with
@@ -81,7 +81,7 @@ public:
     static constexpr const char* paramFormantShift   = "formantShift";
     static constexpr const char* paramRefPitch       = "refPitch";
     static constexpr const char* paramTranspose      = "transpose";
-    static constexpr const char* paramMix            = "mix";
+    static constexpr const char* paramMix            = "mix";   // legacy (always 100 % wet, not exposed in the UI)
     static constexpr const char* paramLowLatency     = "lowLatency";
     /** "note0" (C) .. "note11" (B): individual note Remove / Bypass switches. */
     static constexpr const char* paramNotePrefix     = "note";
@@ -131,7 +131,6 @@ private:
     std::atomic<float>* formantShiftParam    = nullptr;
     std::atomic<float>* refPitchParam        = nullptr;
     std::atomic<float>* transposeParam       = nullptr;
-    std::atomic<float>* mixParam             = nullptr;
     std::atomic<float>* lowLatencyParam      = nullptr;
     std::atomic<float>* noteParams[numNotes] {};
 

@@ -82,8 +82,10 @@ JasonParkPitchAudioProcessor::createParameterLayout()
         AudioParameterIntAttributes().withStringFromValueFunction (
             [] (int v, int) { return (v > 0 ? String ("+") : String()) + String (v) + " st"; })));
 
+    // LEGACY parameter, kept only so old sessions / DAW state load cleanly: the engine is
+    // always 100 % wet now and the MIX knob is gone from the panel (value is ignored).
     layout.add (std::make_unique<AudioParameterFloat> (
-        ParameterID { paramMix, 1 }, "Mix",
+        ParameterID { paramMix, 1 }, "Mix (legacy, always 100%)",
         NormalisableRange<float> (0.0f, 100.0f, 1.0f), 100.0f,
         AudioParameterFloatAttributes().withStringFromValueFunction (
             [] (float v, int) { return String (roundToInt (v)) + " %"; }).withLabel ("%")));
@@ -110,7 +112,6 @@ JasonParkPitchAudioProcessor::JasonParkPitchAudioProcessor()
     formantShiftParam    = apvts.getRawParameterValue (paramFormantShift);
     refPitchParam        = apvts.getRawParameterValue (paramRefPitch);
     transposeParam       = apvts.getRawParameterValue (paramTranspose);
-    mixParam             = apvts.getRawParameterValue (paramMix);
     lowLatencyParam      = apvts.getRawParameterValue (paramLowLatency);
 
     for (int pc = 0; pc < numNotes; ++pc)
@@ -218,7 +219,7 @@ void JasonParkPitchAudioProcessor::processBlock (juce::AudioBuffer<float>& buffe
     p.formantShiftSt  = formantShiftParam->load (std::memory_order_relaxed);
     p.refPitchHz      = refPitchParam    ->load (std::memory_order_relaxed);
     p.transposeSt     = (int) std::lround (transposeParam->load (std::memory_order_relaxed));
-    p.mix             = mixParam         ->load (std::memory_order_relaxed);
+    // (no dry/wet mix: the engine is always 100 % wet; the legacy "mix" parameter is ignored)
     p.lowLatency      = lowLatencyParam  ->load (std::memory_order_relaxed) > 0.5f;
 
     float* channelData[maxChannels] { nullptr, nullptr };

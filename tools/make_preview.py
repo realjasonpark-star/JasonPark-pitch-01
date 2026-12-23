@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""JasonPark Pitch-01 v1.1 — UI preview renderer (mirrors PluginEditor.cpp).
+"""JasonPark Pitch-01 v1.2 — UI preview renderer (mirrors PluginEditor.cpp).
 
 Renders the live editor layer over Resources/panel_bg.png at 2x the 1280 x 600
 design grid (2560 x 1200):
@@ -9,14 +9,18 @@ design grid (2560 x 1200):
     confidence bar, VOICED lamp
   * the 1-octave PIANO keyboard: 7 white keys (C D E F G A B) + 5 black keys
     (C# D# F# G# A#) overlapping on top; C Major lit (ivory/gold + amber)
-  * the five WA-2A style knobs (black bakelite pointer skirt + white line +
-    brushed silver centre cap) at the DEFAULT values (50 / 0 / 0 / 0 / 100) so
-    the pointers sit exactly on the red engraved default numerals
-  * the two black bakelite rotary OFF/ON switches (BYPASS = OFF, LOW-LATENCY = ON)
+  * the FOUR WA-2A style knobs (black bakelite pointer skirt + white line +
+    brushed silver centre cap), evenly spaced and symmetric about the panel
+    centre (310 / 530 / 750 / 970 design px; no MIX knob — always 100 % wet),
+    at the DEFAULT values (50 / 0 / 0 / 0) so the pointers sit exactly on the
+    red engraved default numerals
+  * the two black bakelite rotary OFF/ON switches (BYPASS = OFF -> pointer on
+    the OFF label + red jewel lit, LOW-LATENCY = ON -> pointer on the ON label
+    + green LED lit)
   * the red jewel pilot lamp, green LOW-LATENCY LED and Jasonpark autograph
 
-Writes: downloads/jasonpark_pitch01_ui_preview_v2.png (2560 x 1200)
-QA crops: tmp/pitch01v2_preview/*
+Writes: downloads/jasonpark_pitch01_ui_preview_v3.png (2560 x 1200)
+QA crops: tmp/pitch01v3_preview/*
 """
 import math
 import os
@@ -26,8 +30,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 ROOT = '/workspace/scratch/vst3-pitch-01'
 BG = os.environ.get('PITCH_BG', ROOT + '/Resources/panel_bg.png')
 SIG = ROOT + '/Resources/signature_dark.png'
-OUT = os.environ.get('PITCH_OUT', '/workspace/downloads/jasonpark_pitch01_ui_preview_v2.png')
-QA = os.environ.get('PITCH_PV_QA', '/workspace/tmp/pitch01v2_preview')
+OUT = os.environ.get('PITCH_OUT', '/workspace/downloads/jasonpark_pitch01_ui_preview_v3.png')
+QA = os.environ.get('PITCH_PV_QA', '/workspace/tmp/pitch01v3_preview')
 
 DW, DH = 1280, 600
 OUT_SCALE = 2.0
@@ -52,11 +56,10 @@ SEL_PLATES = [('inputType', 610, 742), ('key', 752, 826), ('scale', 836, 980), (
 SEL_Y0, SEL_Y1 = 34.0, 82.0
 
 KNOBS = [
-    ('retune', 236.0, 480.0, 0.0, 400.0),
-    ('humanize', 436.0, 480.0, 0.0, 100.0),
-    ('vibrato', 636.0, 480.0, -12.0, 12.0),
-    ('formant', 836.0, 480.0, -4.0, 4.0),
-    ('mix', 1036.0, 480.0, 0.0, 100.0),
+    ('retune', 310.0, 480.0, 0.0, 400.0),
+    ('humanize', 530.0, 480.0, 0.0, 100.0),
+    ('vibrato', 750.0, 480.0, -12.0, 12.0),
+    ('formant', 970.0, 480.0, -4.0, 4.0),
 ]
 DIAL_MIN, DIAL_MAX = 135.0, 405.0
 
@@ -572,8 +575,8 @@ def render_switch_patch(angle_deg):
     hw = SWITCH_LINE_HALF_W
     im2 = Image.new('L', (n, n), 0)
     d2 = ImageDraw.Draw(im2)
-    d2.polygon([to_px(2.0, -hw), to_px(hl - 4.0, -hw), to_px(hl - 4.0, hw), to_px(2.0, hw)], fill=255)
-    for r_, v_ in ((2.0, -hw), (2.0, hw), (hl - 4.0, -hw), (hl - 4.0, hw)):
+    d2.polygon([to_px(2.0, -hw), to_px(hl - 2.0, -hw), to_px(hl - 2.0, hw), to_px(2.0, hw)], fill=255)
+    for r_, v_ in ((2.0, -hw), (2.0, hw), (hl - 2.0, -hw), (hl - 2.0, hw)):
         c = to_px(r_, v_)
         rad = hw * FS
         d2.ellipse([c[0] - rad, c[1] - rad, c[0] + rad, c[1] + rad], fill=255)
@@ -823,7 +826,7 @@ if __name__ == '__main__':
         shiftText='SHIFT  -12.0 \u00a2', latencyText='LATENCY  11.4 ms / 547', hzText='DETECT 443.0 Hz',
         conf=0.96, trace=(in_c, out_c),
         activeKeys={0, 2, 4, 5, 7, 9, 11},          # C major: C D E F G A B (white keys)
-        knob_values={'retune': 50.0, 'humanize': 0.0, 'vibrato': 0.0, 'formant': 0.0, 'mix': 100.0},
+        knob_values={'retune': 50.0, 'humanize': 0.0, 'vibrato': 0.0, 'formant': 0.0},
         bypassOn=False, lowLatency=True,
     )
     img = render(state)
@@ -841,8 +844,9 @@ if __name__ == '__main__':
     crop('pv_oled_left.png', 86, 96, 520, 350, 1.2)
     crop('pv_oled_right.png', 760, 96, 1200, 350, 1.2)
     crop('pv_keys.png', 90, 270, 1200, 350, 1.0)
-    crop('pv_knobs_left.png', 40, 340, 660, 600, 1.0)
+    crop('pv_knobs_left.png', 60, 340, 660, 600, 1.0)
     crop('pv_knobs_right.png', 620, 340, 1240, 600, 1.0)
-    crop('pv_knob.png', 170, 400, 310, 560, 2.0)
-    crop('pv_switch.png', 40, 400, 200, 600, 2.0)
+    crop('pv_knob.png', 240, 380, 380, 560, 2.0)
+    crop('pv_switch_bypass.png', 30, 420, 220, 600, 2.5)
+    crop('pv_switch_lowlat.png', 1060, 420, 1250, 600, 2.5)
     print('QA written')

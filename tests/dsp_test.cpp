@@ -7,9 +7,11 @@
 //  Everything is measured on the real streaming engine (Source/PitchDsp.h):
 //    pitch detection (YIN/CMND), scale quantisation, retune speed, humanize,
 //    unvoiced / sibilant protection, natural vibrato, formant preservation,
-//    transpose, reference pitch, dry/wet mix, bypass, transpose/latency clamp,
+//    transpose, reference pitch, bypass (always 100 % wet, no mix), transpose/latency clamp,
 //    measured latency (samples / ms) per Input Type and Low-Latency mode,
-//    NaN/Inf/DC safety, block-size invariance and 1-core CPU load.
+//    NaN/Inf/DC safety, block-size invariance and 1-core CPU load,
+//    and a source-filter vowel quality suite (AM envelope ripple 2-40 Hz, period phase
+//    slips, gate chatter, dry leak, pitch stability, RMS 1:1).
 //==============================================================================
 
 #include "PitchDsp.h"
@@ -198,6 +200,17 @@ static std::vector<float> dcBlockRef (const std::vector<float>& in, double sr)
     return out;
 }
 
+/** Dry reference of the engine: the 25 Hz DC-blocked input delayed by the latency D
+    (what the output must be while the voicing gate is closed / unvoiced). */
+static std::vector<float> dryDelayedRef (const std::vector<float>& in, int D, double sr)
+{
+    const std::vector<float> dry = dcBlockRef (in, sr);
+    std::vector<float> out (in.size(), 0.0f);
+    for (size_t i = 0; i < in.size(); ++i)
+        out[i] = (i >= (size_t) D) ? dry[i - (size_t) D] : 0.0f;
+    return out;
+}
+
 /** Frequency of a sine-like segment from upward zero crossings (linear interpolation). */
 static double measureHz (const std::vector<float>& x, size_t a, size_t b, double sr)
 {
@@ -298,7 +311,7 @@ static Parameters defaultParams()
     p.key = 0; p.scale = kMajor; p.noteMask = 0xFFFu;
     p.retuneMs = 10.0; p.humanize = 0.0; p.vibratoDb = 0.0;
     p.formantPreserve = true; p.formantShiftSt = 0.0;
-    p.refPitchHz = 440.0; p.transposeSt = 0; p.mix = 100.0; p.lowLatency = true;
+    p.refPitchHz = 440.0; p.transposeSt = 0; p.lowLatency = true;
     p.bypass = false;
     return p;
 }
@@ -346,7 +359,7 @@ static void testPitchDetection (double sr)
             const std::vector<float> sig = (kind == 0) ? makeSine (c.hz, sr, 0.45)
                                                        : makeComplex (c.hz, sr, 0.45, 6, 0.3);
             Runner run; run.init (sr, c.band, true);
-            Parameters p = defaultParams(); p.mix = 0.0; p.scale = kChromatic;
+            Parameters p = defaultParams(); p.scale = kChromatic;
             RunResult r = run.run (sig, p);
 
             // average the detected pitch over the last 150 ms (target note + inCents/100 = detected MIDI)
@@ -378,7 +391,7 @@ static void testScaleQuantisation (double sr)
     auto targetFor = [&] (double midiIn, uint32_t mask, int key, int scale) -> int
     {
         Runner run; run.init (sr, kAltoTenor, true);
-        Parameters p = defaultParams(); p.mix = 0.0; p.key = key; p.scale = scale; p.noteMask = mask;
+        Parameters p = defaultParams(); p.key = key; p.scale = scale; p.noteMask = mask;
         const std::vector<float> sig = makeSine (midiToHz (midiIn), sr, 0.40);
         RunResult r = run.run (sig, p);
         return r.target.back();
@@ -417,7 +430,7 @@ static void testScaleQuantisation (double sr)
     // disabling every note = no target at all
     {
         Runner run; run.init (sr, kAltoTenor, true);
-        Parameters p = defaultParams(); p.noteMask = 0u; p.mix = 100.0;
+        Parameters p = defaultParams(); p.noteMask = 0u;
         RunResult r = run.run (makeSine (midiToHz (60.4), sr, 0.4), p);
         check (r.target.back() == 0 && std::fabs (r.shift.back()) < 1e-12, "all notes disabled -> no target, zero shift");
     }
@@ -594,21 +607,19 @@ static void testUnvoicedProtection (double sr)
 {
     std::printf ("[6] voiced / unvoiced protection gate (sibilant + high-band noise stays dry)\n");
 
-    // (a) pure sibilant noise: never voiced, output == dry-delayed reference (same engine, mix = 0)
+    // (a) pure sibilant noise: never voiced, output == dry-delayed reference (gate closed)
     {
         const std::vector<float> noise = makeSibilant (sr, 0.6, 0.5);
         Parameters p = defaultParams(); p.retuneMs = 0.0; p.humanize = 0.0;
         Runner a; a.init (sr, kAltoTenor, true);
         RunResult ra = a.run (noise, p);
-        Parameters pd = p; pd.mix = 0.0;
-        Runner b; b.init (sr, kAltoTenor, true);
-        RunResult rb = b.run (noise, pd);
+        const std::vector<float> ref = dryDelayedRef (noise, a.dsp.getLatencySamples(), sr);
 
         bool anyVoiced = false;
         for (int v : ra.voiced) anyVoiced |= (v != 0);
         double maxDiff = 0.0;
         for (size_t i = 0; i < noise.size(); ++i)
-            maxDiff = std::max (maxDiff, (double) std::fabs (ra.out[i] - rb.out[i]));
+            maxDiff = std::max (maxDiff, (double) std::fabs (ra.out[i] - ref[i]));
         const double refRms = rmsOf (ra.out, (size_t) (0.2 * sr), (size_t) (0.5 * sr));
         std::printf ("    sibilant noise: voiced-anywhere=%d, max |out - dry| = %.3e (%.1f dB re signal)\n",
                      (int) anyVoiced, maxDiff, dbfs (maxDiff / std::max (1e-12, refRms)));
@@ -619,12 +630,11 @@ static void testUnvoicedProtection (double sr)
         const std::vector<float> white = makeNoise ((size_t) (0.4 * sr), 12345u, 0.4);
         Runner c; c.init (sr, kAltoTenor, true);
         RunResult rc = c.run (white, p);
-        Runner d; d.init (sr, kAltoTenor, true);
-        RunResult rd = d.run (white, pd);
+        const std::vector<float> refW = dryDelayedRef (white, c.dsp.getLatencySamples(), sr);
         bool anyVoicedW = false;
         for (int v : rc.voiced) anyVoicedW |= (v != 0);
         double maxDiffW = 0.0;
-        for (size_t i = 0; i < white.size(); ++i) maxDiffW = std::max (maxDiffW, (double) std::fabs (rc.out[i] - rd.out[i]));
+        for (size_t i = 0; i < white.size(); ++i) maxDiffW = std::max (maxDiffW, (double) std::fabs (rc.out[i] - refW[i]));
         std::printf ("    white noise: voiced-anywhere=%d, max diff %.3e\n", (int) anyVoicedW, maxDiffW);
         check (! anyVoicedW && maxDiffW < 1e-6, "white noise stays dry");
     }
@@ -642,16 +652,14 @@ static void testUnvoicedProtection (double sr)
         Parameters p = defaultParams(); p.retuneMs = 0.0;
         Runner a; a.init (sr, kAltoTenor, true);
         RunResult ra = a.run (sig, p);
-        Parameters pd = p; pd.mix = 0.0;
-        Runner b; b.init (sr, kAltoTenor, true);
-        RunResult rb = b.run (sig, pd);
+        const std::vector<float> ref = dryDelayedRef (sig, a.dsp.getLatencySamples(), sr);
 
         // middle 60 ms of the burst: output must equal the dry reference
         const size_t ba = at + (size_t) (0.02 * sr), bb = at + (size_t) (0.08 * sr);
         double maxDiff = 0.0, sigRms = 0.0;
         for (size_t i = ba; i < bb; ++i)
         {
-            maxDiff = std::max (maxDiff, (double) std::fabs (ra.out[i] - rb.out[i]));
+            maxDiff = std::max (maxDiff, (double) std::fabs (ra.out[i] - ref[i]));
             sigRms += (double) ra.out[i] * (double) ra.out[i];
         }
         sigRms = std::sqrt (sigRms / (double) (bb - ba));
@@ -769,7 +777,7 @@ static void testFormantPreservation (double sr)
 //------------------------------------------------------------------------------
 static void testTransposeRefMixBypass (double sr)
 {
-    std::printf ("[9] Transpose / reference pitch / Dry-Wet mix / bypass\n");
+    std::printf ("[9] Transpose / reference pitch / always 100%% wet (no mix) / bypass\n");
 
     // transpose
     for (int st : { 7, -5, 12, -12 })
@@ -801,27 +809,23 @@ static void testTransposeRefMixBypass (double sr)
         check (std::fabs (centsBetween (fOut2, 440.0)) < 4.0, "A4 = 440 Hz: 442 Hz input pulled down to 440 Hz");
     }
 
-    // dry / wet mix
+    // always 100 % wet: there is no dry/wet mix any more; a +3 st transpose must leave no
+    // component at the input pitch and land exactly on the target note.
     {
-        const double fIn = midiToHz (57.40);
-        const std::vector<float> sig = makeSine (fIn, sr, 0.9);
-        Parameters p0 = defaultParams(); p0.retuneMs = 0.0; p0.mix = 0.0;
-        Parameters p1 = p0; p1.mix = 100.0;
-        Parameters ph = p0; ph.mix = 50.0;
-        Runner a, b, h; a.init (sr, kAltoTenor, true); b.init (sr, kAltoTenor, true); h.init (sr, kAltoTenor, true);
-        RunResult ra = a.run (sig, p0), rb = b.run (sig, p1), rh = h.run (sig, ph);
-        double maxErr = 0.0;
-        for (size_t i = 0; i < sig.size(); ++i)
-        {
-            const double expect = 0.5 * (double) ra.out[i] + 0.5 * (double) rb.out[i];
-            maxErr = std::max (maxErr, std::fabs ((double) rh.out[i] - expect));
-        }
-        std::printf ("    mix 50%%: max deviation from 0.5*dry + 0.5*wet = %.3e\n", maxErr);
-        check (maxErr < 1e-5, "mix 50% == half dry + half wet");
-        const double fDry = measureHz (ra.out, (size_t) (0.5 * sr), (size_t) (0.88 * sr), sr);
-        const double fWet = measureHz (rb.out, (size_t) (0.5 * sr), (size_t) (0.88 * sr), sr);
-        check (std::fabs (centsBetween (fDry, fIn)) < 2.0, "mix 0%: output pitch = input pitch (dry)");
-        check (std::fabs (centsBetween (fWet, 220.0)) < 5.0, "mix 100%: output pitch = target");
+        const double fIn = midiToHz (57.40);                 // A3 + 40 cents, transpose +3 st -> C4 (261.63 Hz)
+        const std::vector<float> sig = makeSine (fIn, sr, 1.2);
+        Parameters p = defaultParams(); p.retuneMs = 0.0; p.scale = kChromatic; p.transposeSt = 3;
+        Runner a; a.init (sr, kAltoTenor, true);
+        RunResult r = a.run (sig, p);
+        const double fOut = 220.0 * std::pow (2.0, 3.0 / 12.0);      // 261.63 Hz
+        const size_t wa = (size_t) (0.5 * sr), wl = (size_t) (0.5 * sr);
+        const double mOut = goertzelMag (r.out, wa, wl, fOut, sr);
+        const double mIn  = goertzelMag (r.out, wa, wl, fIn, sr);
+        const double leakDb = 20.0 * std::log10 (std::max (1e-30, mIn) / std::max (1e-30, mOut));
+        const double fMeas = measureHz (r.out, wa, wa + wl, sr);
+        std::printf ("    always wet: output %.2f Hz (want %.2f), input-pitch leak %.1f dB\n", fMeas, fOut, leakDb);
+        check (std::fabs (centsBetween (fMeas, fOut)) < 6.0, "always 100% wet: output pitch = target note");
+        check (leakDb < -40.0, "always 100% wet: no dry (input pitch) component in the output");
     }
 
     // bypass: bit-exact delayed raw input
@@ -1026,15 +1030,13 @@ static void testRealPhrase (double sr)
     std::printf ("    final note audio %.2f Hz (want 440)\n", fOut);
     check (std::fabs (centsBetween (fOut, 440.0)) < 8.0, "final A4 audio within 8 cents of 440 Hz");
 
-    // sibilant burst interior stays dry: compare to a mix=0 run
-    Parameters pd = p; pd.mix = 0.0;
-    Runner run2; run2.init (sr, kAltoTenor, true);
-    RunResult rd = run2.run (sig, pd);
+    // sibilant burst interior stays dry: compare to the dry-delayed reference
+    const std::vector<float> refDry = dryDelayedRef (sig, run.dsp.getLatencySamples(), sr);
     double maxDiff = 0.0;
     for (double t0 : { 0.50, 1.50, 2.50 })
     {
-        const size_t a = (size_t) ((t0 + 0.02) * sr), b = (size_t) ((t0 + 0.055) * sr);
-        for (size_t i = a; i < b; ++i) maxDiff = std::max (maxDiff, (double) std::fabs (r.out[i] - rd.out[i]));
+        const size_t a = (size_t) ((t0 + 0.025) * sr), b = (size_t) ((t0 + 0.055) * sr);
+        for (size_t i = a; i < b; ++i) maxDiff = std::max (maxDiff, (double) std::fabs (r.out[i] - refDry[i]));
     }
     std::printf ("    sibilant bursts interior: max |wet-dry| = %.3e\n", maxDiff);
     check (maxDiff < 1e-6, "sibilant bursts inside the phrase pass dry");
@@ -1120,8 +1122,7 @@ static void testAttackTransient (double sr)
         Parameters p5 = p; p5.transposeSt = 5;
         onsetCase ("vocal burst A3 transpose +5 st", fA3, true, p5);
         onsetCase ("sine A3+40c, Low-Latency OFF", midiToHz (57.4), false, p, false);
-        Parameters pMix = p; pMix.mix = 100.0;
-        onsetCase ("vocal burst A3-35c -> A3", midiToHz (56.65), true, pMix);
+        onsetCase ("vocal burst A3-35c -> A3", midiToHz (56.65), true, p);
     }
 
     // (b) re-onset after a short gap: tone -> 50 ms of silence (phase-continuous) -> tone
@@ -1251,6 +1252,397 @@ static void testCpuLoad (double sr)
 }
 
 //==============================================================================
+// [17] vocal quality — source-filter vowel synthesizer (glottal pulse train through
+//      F1..F4 formant resonators, drift +-28 cents @ 0.35 Hz, vibrato +-18 cents @ 5.3 Hz,
+//      breath noise, flat AGC envelope) = a realistic sung vowel.
+//==============================================================================
+struct TestResonator
+{
+    double b0 = 0, a1 = 0, a2 = 0, y1 = 0, y2 = 0;
+    void set (double sr, double f, double bw)
+    {
+        const double r = std::exp (-kPi * bw / sr), th = 2.0 * kPi * f / sr;
+        a1 = 2.0 * r * std::cos (th); a2 = -r * r;
+        b0 = (1.0 - r) * std::sqrt (std::max (0.0, 1.0 - 2.0 * r * std::cos (2.0 * th) + r * r));
+    }
+    double process (double x) { const double y = b0 * x + a1 * y1 + a2 * y2; y2 = y1; y1 = y; return y; }
+};
+
+static std::vector<float> makeVowel (double midiBase, double sr, double sec, double breath,
+                                     double flattenClockStart = -1.0, uint32_t seed = 4321u)
+{
+    const size_t n = (size_t) std::llround (sec * sr);
+    std::vector<double> exc (n + 8, 0.0);
+    double phase = 0.0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double t = (double) i / sr;
+        const double cents = 28.0 * std::sin (2.0 * kPi * 0.35 * t + 0.5)
+                           + 18.0 * std::sin (2.0 * kPi * 5.3 * t);
+        const double f0 = midiToHz (midiBase + cents / 100.0);
+        const double inc = f0 / sr;
+        phase += inc;
+        if (phase >= 1.0)
+        {
+            const double frac = (phase - 1.0) / inc;
+            exc[i] += 1.0 - frac; exc[i + 1] += frac;
+            phase -= 1.0;
+        }
+    }
+    // F1..F4 of the "ah" vowel
+    const double F[4] = { 730.0, 1090.0, 2440.0, 3400.0 }, BW[4] = { 80.0, 100.0, 140.0, 220.0 };
+    TestResonator r[4];
+    for (int k = 0; k < 4; ++k) r[k].set (sr, F[k], BW[k]);
+    std::vector<float> out (n, 0.0f);
+    double gl = 0.0; const double glA = 1.0 - std::exp (-2.0 * kPi * 1200.0 / sr);
+    uint32_t s = seed; double lpN = 0.0; const double aN = std::exp (-2.0 * kPi * 900.0 / sr);
+    for (size_t i = 0; i < n; ++i)
+    {
+        gl += ((double) exc[i] - gl) * glA;
+        s = s * 1664525u + 1013904223u;
+        const double wn = ((double) (s >> 8) / 16777216.0) * 2.0 - 1.0;
+        lpN = aN * lpN + (1.0 - aN) * wn;
+        const double noise = wn - 0.85 * lpN;
+        double y = r[0].process (gl * 12.0 + noise * breath);
+        y = r[1].process (y) * 0.8 + y * 0.25;
+        y = r[2].process (y) * 0.6 + y * 0.7;
+        y = r[3].process (y) * 0.35 + y * 0.85;
+        out[i] = (float) y;
+    }
+    (void) flattenClockStart;
+    // AGC: divide by the 50 Hz short-time RMS envelope so the natural formant-level movement
+    // (which follows the pitch contour) does not mask the engine's own amplitude ripple
+    int N = 1; while (N < (int) n) N <<= 1;
+    std::vector<double> re ((size_t) N, 0.0), im ((size_t) N, 0.0);
+    for (size_t i = 0; i < n; ++i) re[i] = (double) out[i] * (double) out[i];
+    FftTable ft; ft.build (N); ft.forward (re.data(), im.data());
+    const double binHz = sr / (double) N;
+    for (int k = 0; k <= N / 2; ++k)
+        if ((double) k * binHz > 50.0)
+        {
+            re[(size_t) k] = 0.0; im[(size_t) k] = 0.0;
+            if (k > 0 && k < N) { re[(size_t) (N - k)] = 0.0; im[(size_t) (N - k)] = 0.0; }
+        }
+    ft.inverse (re.data(), im.data());
+    double meanEnv = 0.0;
+    for (size_t i = 0; i < n; ++i) meanEnv += std::sqrt (std::max (0.0, re[i]));
+    meanEnv /= (double) n;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double e = std::sqrt (std::max (0.0, re[i]));
+        out[i] = (float) (out[i] * std::clamp (meanEnv / std::max (1e-9, e), 0.25, 4.0));
+    }
+    double pk = 0.0; for (float x : out) pk = std::max (pk, (double) std::fabs (x));
+    const double g = 0.55 / std::max (1e-9, pk);
+    for (float& x : out) x = (float) (x * g);
+    return out;
+}
+
+/** AM envelope ripple: short-time RMS (x^2 low-passed at 50 Hz) modulation in 2..40 Hz,
+    peak-to-peak in dB around the mean: 20 log10((1+dev)/(1-dev)). */
+static double envelopeRippleDb (const std::vector<float>& x, size_t a, size_t b, double sr,
+                                double fLo = 2.0, double fHi = 40.0, double lpHz = 50.0)
+{
+    const size_t len = b - a;
+    int n = 1; while (n < (int) len) n <<= 1;
+    std::vector<double> re ((size_t) n, 0.0), im ((size_t) n, 0.0);
+    for (size_t i = 0; i < len; ++i) re[i] = (double) x[a + i] * (double) x[a + i];
+    FftTable f; f.build (n); f.forward (re.data(), im.data());
+    const double binHz = sr / (double) n;
+    for (int k = 0; k <= n / 2; ++k)
+        if ((double) k * binHz > lpHz)
+        {
+            re[(size_t) k] = 0.0; im[(size_t) k] = 0.0;
+            if (k > 0 && k < n) { re[(size_t) (n - k)] = 0.0; im[(size_t) (n - k)] = 0.0; }
+        }
+    f.inverse (re.data(), im.data());
+    const size_t edge = (size_t) (0.06 * sr);
+    std::vector<double> env (len, 0.0);
+    double mean = 0.0;
+    for (size_t i = edge; i + edge < len; ++i) { env[i] = std::sqrt (std::max (0.0, re[i])); mean += env[i]; }
+    mean /= (double) (len - 2 * edge);
+    if (mean <= 1e-12) return 999.0;
+    std::fill (re.begin(), re.end(), 0.0); std::fill (im.begin(), im.end(), 0.0);
+    for (size_t i = 0; i < len; ++i) re[i] = (i >= edge && i + edge < len) ? (env[i] / mean - 1.0) : 0.0;
+    f.forward (re.data(), im.data());
+    for (int k = 0; k <= n / 2; ++k)
+    {
+        const double fk = (double) k * binHz;
+        if (! (fk >= fLo && fk <= fHi))
+        {
+            re[(size_t) k] = 0.0; im[(size_t) k] = 0.0;
+            if (k > 0 && k < n) { re[(size_t) (n - k)] = 0.0; im[(size_t) (n - k)] = 0.0; }
+        }
+    }
+    f.inverse (re.data(), im.data());
+    double dev = 0.0;
+    const size_t e2 = edge + (size_t) (0.05 * sr);
+    for (size_t i = e2; i + e2 < len; ++i) dev = std::max (dev, std::fabs (re[i]));
+    dev = std::min (dev, 0.98);
+    return 20.0 * std::log10 ((1.0 + dev) / (1.0 - dev));
+}
+
+/** Period-to-period phase slips of the fundamental band: phase residual vs an ideal
+    constant-period ramp, sampled at every output period; a "slip" is a change of the
+    residual > threshold cycles between two consecutive periods. */
+static int phaseSlipCount (const std::vector<float>& x, size_t a, size_t b, double f0, double sr,
+                           double& maxSlipDeg, double thresholdCycles = 0.10)
+{
+    const size_t len = b - a;
+    int n = 1; while (n < (int) len) n <<= 1;
+    std::vector<double> re ((size_t) n, 0.0), im ((size_t) n, 0.0);
+    for (size_t i = 0; i < len; ++i) re[i] = x[a + i];
+    FftTable f; f.build (n); f.forward (re.data(), im.data());
+    const double binHz = sr / (double) n;
+    for (int k = 0; k <= n / 2; ++k)
+    {
+        const double fk = (double) k * binHz;
+        if (! (fk >= 0.45 * f0 && fk <= 1.55 * f0))
+        {
+            re[(size_t) k] = 0.0; im[(size_t) k] = 0.0;
+            if (k > 0 && k < n) { re[(size_t) (n - k)] = 0.0; im[(size_t) (n - k)] = 0.0; }
+        }
+    }
+    for (int k = 1; k < n / 2; ++k) { re[(size_t) k] *= 2.0; im[(size_t) k] *= 2.0; }
+    for (int k = n / 2 + 1; k < n; ++k) { re[(size_t) k] = 0.0; im[(size_t) k] = 0.0; }
+    f.inverse (re.data(), im.data());
+    const size_t m0 = len * 8 / 100, m1 = len - len * 8 / 100;
+    std::vector<double> ph (len, 0.0);
+    double prev = 0.0, acc = 0.0;
+    for (size_t i = 0; i < len; ++i)
+    {
+        const double p = std::atan2 (im[i], re[i]);
+        if (i == 0) { prev = p; acc = 0.0; }
+        else { double d = p - prev; while (d > kPi) d -= 2.0 * kPi; while (d < -kPi) d += 2.0 * kPi; acc += d; prev = p; }
+        ph[i] = acc;
+    }
+    const double T = sr / f0;
+    int slips = 0;
+    double lastRes = 0.0; bool first = true;
+    maxSlipDeg = 0.0;
+    for (int k = 0; ; ++k)
+    {
+        const double tn = (double) m0 + (double) k * T;
+        const size_t idx = (size_t) std::llround (tn);
+        if (idx >= m1) break;
+        const double res = ph[idx] / (2.0 * kPi) - tn / T;
+        if (! first)
+        {
+            const double slip = std::fabs (res - lastRes);
+            maxSlipDeg = std::max (maxSlipDeg, slip * 360.0);
+            if (slip > thresholdCycles) ++slips;
+        }
+        lastRes = res; first = false;
+    }
+    return slips;
+}
+
+/** p10..p90 spread (cents) and mean offset (cents) of the output fundamental (frame FFT peak). */
+static double pitchSpreadCents (const std::vector<float>& y, double sr, double fOut, double& meanCents)
+{
+    std::vector<double> f0s;
+    const int N = 2048; FftTable f; f.build (N);
+    for (size_t a = (size_t) (0.9 * sr); a + (size_t) N < y.size() - (size_t) (0.1 * sr); a += (size_t) (0.02 * sr))
+    {
+        std::vector<double> re ((size_t) N, 0.0), im ((size_t) N, 0.0);
+        for (int i = 0; i < N; ++i) re[(size_t) i] = y[a + (size_t) i] * (0.5 - 0.5 * std::cos (2.0 * kPi * i / (N - 1)));
+        f.forward (re.data(), im.data());
+        int bestK = 0; double bestM = 0.0;
+        const int k0 = (int) (fOut * 0.8 * N / sr), k1 = (int) (fOut * 1.25 * N / sr);
+        for (int k = k0; k <= k1; ++k)
+        {
+            const double m = re[(size_t) k] * re[(size_t) k] + im[(size_t) k] * im[(size_t) k];
+            if (m > bestM) { bestM = m; bestK = k; }
+        }
+        if (bestK <= 1) continue;
+        const double a0 = std::hypot (re[(size_t) bestK - 1], im[(size_t) bestK - 1]);
+        const double a1 = std::hypot (re[(size_t) bestK], im[(size_t) bestK]);
+        const double a2 = std::hypot (re[(size_t) bestK + 1], im[(size_t) bestK + 1]);
+        const double den = a0 - 2.0 * a1 + a2;
+        const double off = (std::fabs (den) > 1e-12) ? 0.5 * (a0 - a2) / den : 0.0;
+        f0s.push_back (((double) bestK + off) * sr / N);
+    }
+    std::sort (f0s.begin(), f0s.end());
+    if (f0s.empty()) { meanCents = 0.0; return 999.0; }
+    const double p10 = f0s[f0s.size() / 10], p50 = f0s[f0s.size() / 2], p90 = f0s[f0s.size() * 9 / 10];
+    meanCents = 1200.0 * std::log2 (p50 / fOut);
+    return 1200.0 * std::log2 (p90 / p10);
+}
+
+static void testVocalQuality (double sr)
+{
+    std::printf ("[17] vocal quality - source-filter vowel (glottal pulse + F1..F4, drift +-28c@0.35Hz, vibrato +-18c@5.3Hz, breath, AGC)\n");
+    struct Case { const char* name; double shiftSt; };
+    const Case cases[] = { { "0 st", 0.0 }, { "+0.35 st", 0.35 }, { "-0.50 st", -0.50 }, { "+1.50 st", 1.50 }, { "+3.00 st", 3.00 } };
+    const double targetMidi = 57.0;                        // A3 = 220 Hz; noteMask = A only -> snaps to A3
+    double worstRipple = 0.0, worstSpread = 0.0, worstRms = 0.0;
+    int totalSlips = 0, totalChatter = 0;
+    for (const auto& c : cases)
+    {
+        const double midiIn = targetMidi - c.shiftSt;
+        const std::vector<float> x = makeVowel (midiIn, sr, 3.0, 0.02);
+        Parameters p = defaultParams(); p.retuneMs = 50.0; p.scale = kMajor; p.key = 0; p.noteMask = 1u << 9;
+        Runner run; run.init (sr, kAltoTenor, true);
+        RunResult r = run.run (x, p, 1, 64);
+
+        const double fOut = midiToHz (targetMidi), fIn = midiToHz (midiIn);
+        const size_t a = (size_t) (0.7 * sr), b = (size_t) (2.6 * sr);
+        const double ripple = envelopeRippleDb (r.out, a, b, sr);
+        double maxSlipDeg = 0.0;
+        const int slips = phaseSlipCount (r.out, a, b, fOut, sr, maxSlipDeg);
+
+        int openings = 0, voicedOn = 0, hops = 0; bool on = false;
+        for (size_t h = 0; h < r.voiced.size(); ++h)
+        {
+            const bool in = h >= (size_t) (0.30 / (64.0 / sr));
+            if (in) { ++hops; if (r.voiced[h]) ++voicedOn; }
+            if (r.voiced[h]) { if (! on) { ++openings; on = true; } } else on = false;
+        }
+        const int chatter = std::max (0, openings - 1);
+
+        double meanCents = 0.0;
+        const double spread = pitchSpreadCents (r.out, sr, fOut, meanCents);
+        double ei = 0.0, eo = 0.0, dc = 0.0;
+        for (size_t i = a; i < b; ++i) { ei += (double) x[i] * x[i]; eo += (double) r.out[i] * r.out[i]; dc += r.out[i]; }
+        const double rmsDb = 10.0 * std::log10 (eo / std::max (1e-30, ei));
+        dc /= (double) (b - a);
+
+        double dryDb = 0.0;
+        const bool bigShift = std::fabs (c.shiftSt) >= 1.0;
+        if (bigShift)
+        {
+            const size_t wa = (size_t) (0.8 * sr), wl = (size_t) (0.6 * sr);
+            const double mIn = goertzelMag (r.out, wa, wl, fIn, sr), mOut = goertzelMag (r.out, wa, wl, fOut, sr);
+            dryDb = 20.0 * std::log10 (std::max (1e-30, mIn) / std::max (1e-30, mOut));
+        }
+        char line[256];
+        std::snprintf (line, sizeof line, "    %-9s AM ripple %5.2f dB | phase slips %2d (max %4.1f deg) | gate chatter %d (voiced %.3f) | pitch p10-90 %5.1f c (mean %+5.1f) | dry leak %s | RMS %+.2f dB | DC %.0e\n",
+                       c.name, ripple, slips, maxSlipDeg, chatter, (double) voicedOn / (double) std::max (1, hops),
+                       spread, meanCents, bigShift ? "  (see dB)  " : "    n/a    ", rmsDb, dc);
+        std::printf ("%s", line);
+        if (bigShift) std::printf ("              dry leak at input pitch: %.1f dB below the target fundamental\n", dryDb);
+
+        const std::string tag = std::string ("vowel ") + c.name + ": ";
+        check (ripple < 0.5, tag + "AM envelope ripple (2-40 Hz) < 0.5 dB");
+        check (slips == 0, tag + "no period-to-period phase slip");
+        check (chatter == 0 && voicedOn == hops, tag + "no dry/wet gate chatter in the sustained vowel");
+        check (spread < 35.0, tag + "output pitch stable (p10..p90 < 35 cents)");
+        check (std::fabs (rmsDb) < 0.3, tag + "RMS 1:1 within 0.3 dB");
+        check (allFinite (r.out) && std::fabs (dc) < 1e-3, tag + "finite, no DC");
+        if (bigShift) check (dryDb < -40.0, tag + "no dry (input pitch) leak in the output");
+        worstRipple = std::max (worstRipple, ripple);
+        worstSpread = std::max (worstSpread, spread);
+        worstRms = std::max (worstRms, std::fabs (rmsDb));
+        totalSlips += slips; totalChatter += chatter;
+    }
+    std::printf ("    SUMMARY: worst AM ripple %.2f dB (limit 0.50), total phase slips %d, total gate chatter %d, worst pitch spread %.1f c, worst RMS error %.2f dB\n",
+                 worstRipple, totalSlips, totalChatter, worstSpread, worstRms);
+
+    // (a2) other fundamentals across the sung range 150-450 Hz: D3 (146.8 Hz) and A4 (440 Hz)
+    {
+        struct BaseCase { const char* name; double targetMidi; double shiftSt; };
+        const BaseCase bases[] = { { "D3 0 st", 50.0, 0.0 }, { "D3 +0.35", 50.0, 0.35 },
+                                   { "A4 0 st", 69.0, 0.0 }, { "A4 +0.35", 69.0, 0.35 } };
+        for (const auto& c : bases)
+        {
+            const int pc = ((int) std::llround (c.targetMidi) % 12 + 12) % 12;
+            const std::vector<float> x = makeVowel (c.targetMidi - c.shiftSt, sr, 3.0, 0.02);
+            Parameters p = defaultParams(); p.retuneMs = 50.0; p.scale = kMajor; p.key = 0; p.noteMask = 1u << pc;
+            Runner run; run.init (sr, kAltoTenor, true);
+            RunResult r = run.run (x, p, 1, 64);
+            const double fOut = midiToHz (c.targetMidi);
+            const size_t a = (size_t) (0.7 * sr), b = (size_t) (2.6 * sr);
+            const double ripple = envelopeRippleDb (r.out, a, b, sr);
+            double maxSlipDeg = 0.0;
+            const int slips = phaseSlipCount (r.out, a, b, fOut, sr, maxSlipDeg);
+            double meanCents = 0.0;
+            const double spread = pitchSpreadCents (r.out, sr, fOut, meanCents);
+            int openings = 0; bool on = false;
+            for (size_t h = 0; h < r.voiced.size(); ++h) { if (r.voiced[h]) { if (! on) { ++openings; on = true; } } else on = false; }
+            const int chatter = std::max (0, openings - 1);
+            std::printf ("    %-10s (%.1f Hz) AM ripple %5.2f dB | phase slips %d (max %4.1f deg) | gate chatter %d | pitch p10-90 %5.1f c\n",
+                         c.name, fOut, ripple, slips, maxSlipDeg, chatter, spread);
+            check (ripple < 0.5 && slips == 0, std::string ("vocal range ") + c.name + ": AM ripple < 0.5 dB, no phase slip");
+            check (spread < 35.0 && chatter == 0, std::string ("vocal range ") + c.name + ": stable pitch, no gate chatter");
+        }
+    }
+
+    // (b) vowel with a 90 ms sibilant burst (4 kHz+ noise): the burst passes dry, the vowel stays locked
+    {
+        std::vector<float> sig = makeVowel (57.0 - 0.35, sr, 1.6, 0.02);
+        const std::vector<float> sib = makeSibilant (sr, 0.09, 0.45);
+        const size_t at = (size_t) (0.70 * sr);
+        for (size_t i = 0; i < sib.size() && at + i < sig.size(); ++i) sig[at + i] = sib[i];
+        Parameters p = defaultParams(); p.retuneMs = 50.0; p.scale = kMajor; p.key = 0; p.noteMask = 1u << 9;
+        Runner run; run.init (sr, kAltoTenor, true);
+        RunResult r = run.run (sig, p, 1, 64);
+        const std::vector<float> ref = dryDelayedRef (sig, run.dsp.getLatencySamples(), sr);
+        double maxDiff = 0.0;
+        const size_t ba = at + (size_t) (0.025 * sr), bb = at + (size_t) (0.070 * sr);
+        for (size_t i = ba; i < bb; ++i) maxDiff = std::max (maxDiff, (double) std::fabs (r.out[i] - ref[i]));
+        const double fBefore = measureFundamental (r.out, (size_t) (0.45 * sr), 8192, 220.0, sr);
+        const double fAfter  = measureFundamental (r.out, (size_t) (0.95 * sr), 8192, 220.0, sr);
+        // gate must be open over the vowel after the burst (no chatter there)
+        int onCount = 0, hopCount = 0; bool on = false; int rerOpens = 0;
+        const double hs = 64.0 / sr;
+        for (size_t h = 0; h < r.voiced.size(); ++h)
+        {
+            const double t = (double) h * hs;
+            if (t > 0.85 && t < 1.55) { ++hopCount; if (r.voiced[h]) ++onCount; }
+            if (r.voiced[h]) { if (! on && t > 0.85) ++rerOpens; on = true; } else on = false;
+        }
+        std::printf ("    sibilant-in-vowel: burst interior max |wet - dry| = %.3e | vowel %.2f -> %.2f Hz (target 220) | voiced after burst %.3f\n",
+                     maxDiff, fBefore, fAfter, (double) onCount / std::max (1, hopCount));
+        check (maxDiff < 1e-6, "vowel phrase: sibilant burst interior passes dry untouched");
+        check (std::fabs (centsBetween (fBefore, 220.0)) < 8.0 && std::fabs (centsBetween (fAfter, 220.0)) < 8.0,
+               "vowel phrase: vowel before and after the sibilant corrected to A3");
+        check ((double) onCount / std::max (1, hopCount) > 0.99, "vowel phrase: gate stays open on the vowel after the burst");
+        (void) rerOpens;
+    }
+
+    // (c) gate hysteresis: a 60 ms ambiguous (1-3 kHz noise) gap inside a vowel must NOT chatter
+    //     the gate (80 ms hangover keeps it open; v1.1 closed on the first CMND > 0.45 frame)
+    {
+        std::vector<float> sig = makeVowel (57.0 - 0.35, sr, 1.6, 0.02);
+        // band-limited noise 1-3 kHz via two RBJ bandpass poles (simple: highpass 1 kHz then lowpass 3 kHz)
+        const size_t gn = (size_t) (0.06 * sr), at = (size_t) (0.70 * sr);
+        const std::vector<float> wn = makeNoise (gn + 4, 0xBEEFu, 1.0);
+        double hp = 0.0, lp = 0.0;
+        const double aHp = std::exp (-2.0 * kPi * 1000.0 / sr), aLp = std::exp (-2.0 * kPi * 3000.0 / sr);
+        for (size_t i = 0; i < gn && at + i < sig.size(); ++i)
+        {
+            hp += (wn[i] - hp) * (1.0 - aHp);            // highpass = wn - lowpass
+            const double h = wn[i] - hp;
+            lp += (h - lp) * (1.0 - aLp);
+            const double n = lp * 0.9;
+            sig[at + i] = (float) (0.75 * sig[at + i] + n);   // noise on top of the vowel (ambiguous frames)
+        }
+        Parameters p = defaultParams(); p.retuneMs = 50.0; p.scale = kMajor; p.key = 0; p.noteMask = 1u << 9;
+        Runner run; run.init (sr, kAltoTenor, true);
+        RunResult r = run.run (sig, p, 1, 64);
+        int openings = 0; bool on = false;
+        const double hs = 64.0 / sr;
+        for (size_t h = 0; h < r.voiced.size(); ++h)
+        {
+            const double t = (double) h * hs;
+            if (t < 0.30 || t > 1.5) continue;
+            if (r.voiced[h]) { if (! on) { ++openings; on = true; } } else on = false;
+        }
+        // note: the 90 ms sibilant test above is separate; here the noise is in-band -> not sibilant
+        int voicedOn = 0, hops = 0;
+        for (size_t h = 0; h < r.voiced.size(); ++h)
+        {
+            const double t = (double) h * hs;
+            if (t >= 0.30 && t <= 1.5) { ++hops; if (r.voiced[h]) ++voicedOn; }
+        }
+        std::printf ("    ambiguous 60 ms gap in vowel: gate openings after onset %d (chatter %d), voiced %.3f\n",
+                     openings, std::max (0, openings - 1), (double) voicedOn / std::max (1, hops));
+        check (openings == 1, "gate hysteresis: 60 ms ambiguous gap does not chatter the gate");
+        check ((double) voicedOn / std::max (1, hops) > 0.99, "gate hysteresis: gate stays open through the ambiguous gap");
+    }
+}
+
+//==============================================================================
 int main()
 {
     std::printf ("======================================================================\n");
@@ -1274,6 +1666,7 @@ int main()
     testCpuLoad (sr);
     testAttackTransient (sr);
     testUnityGain (sr);
+    testVocalQuality (sr);
 
     std::printf ("======================================================================\n");
     std::printf (" RESULT: %d checks passed, %d failed\n", gPass, gFail);

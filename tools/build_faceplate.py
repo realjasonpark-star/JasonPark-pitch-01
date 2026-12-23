@@ -9,12 +9,16 @@ Builds the 2048 x 960 brushed antique-gold faceplate (design grid 1280 x 600 at
   * printed brand block + selector labels + knob/switch labels in a crisp BOLD
     SANS, 25-40 % larger than v1.0, DARK ENGRAVED (#16120c with a pale lower
     highlight rgba(255,245,215,0.35)) for maximum readability on gold
-  * WA-2A style printed dials around the five knob seats: fine BLACK tick ring
-    (48 minor ticks) + major ticks + large engraved numerals; the DEFAULT value
-    of each knob (RETUNE SPEED 50 · HUMANIZE 0 · FLEX/VIBRATO 0 · FORMANT 0 ·
-    MIX 100) is printed in RED (number + tick)
+  * WA-2A style printed dials around the FOUR knob seats (evenly spaced,
+    symmetric about the panel centre; there is no MIX knob — the engine is
+    always 100 % wet): fine BLACK tick ring (48 minor ticks) + major ticks +
+    large engraved numerals; the DEFAULT value of each knob (RETUNE SPEED 50 ·
+    HUMANIZE 0 · FLEX/VIBRATO 0 · FORMANT 0) is printed in RED (number + tick)
   * rotary-switch seats for BYPASS / LOW-LATENCY with engraved OFF / ON labels
-    (the black rotary switches themselves are drawn live by PluginEditor.cpp)
+    on the exact 225 deg (OFF) / 315 deg (ON) pointer rays (the black rotary
+    switches themselves are drawn live by PluginEditor.cpp)
+  * knob / switch captions sit RIGHT above the top tick numerals / OFF-ON labels
+    (6..10 px gap) instead of floating high above the controls
   * recessed OLED bezel and the four selector plates (values drawn live)
 
 The knob / switch graphics are NOT baked in any more: PluginEditor.cpp draws
@@ -358,19 +362,22 @@ recessed_plate(arr, 86, 96, 1108, 254, 14.0, bezel=5.5,
 # 7) WA-2A printed dials: fine black tick ring + major ticks + big engraved numerals
 #    (default value = RED), labels in big bold engraved sans
 # ---------------------------------------------------------------------------
+# FOUR knobs: evenly spaced (220 design px) and symmetric about the panel centre x = 640.
+# (No MIX knob: the engine is always 100 % wet.)
 KNOBS = [
     # name, cx, cy, vmin, vmax, [(value, label, is_default)], unit
-    ('RETUNE SPEED', 236, 480, 0.0, 400.0,
+    ('RETUNE SPEED', 310, 480, 0.0, 400.0,
      [(0, '0', False), (50, '50', True), (100, '100', False), (200, '200', False), (300, '300', False), (400, '400', False)], 'ms'),
-    ('HUMANIZE', 436, 480, 0.0, 100.0,
+    ('HUMANIZE', 530, 480, 0.0, 100.0,
      [(0, '0', True), (25, '25', False), (50, '50', False), (75, '75', False), (100, '100', False)], '%'),
-    ('FLEX / VIBRATO', 636, 480, -12.0, 12.0,
+    ('FLEX / VIBRATO', 750, 480, -12.0, 12.0,
      [(-12, '-12', False), (-6, '-6', False), (0, '0', True), (6, '+6', False), (12, '+12', False)], 'dB'),
-    ('FORMANT', 836, 480, -4.0, 4.0,
+    ('FORMANT', 970, 480, -4.0, 4.0,
      [(-4, '-4', False), (-2, '-2', False), (0, '0', True), (2, '+2', False), (4, '+4', False)], 'st'),
-    ('MIX', 1036, 480, 0.0, 100.0,
-     [(0, '0', False), (25, '25', False), (50, '50', False), (75, '75', False), (100, '100', True)], '%'),
 ]
+KNOB_LABEL_Y = 401.0      # caption centre — 9 px above the top tick numerals (top y = 415)
+SWITCH_LABEL_Y = 457.0    # caption centre — 9 px above the OFF / ON labels (top y = 471)
+SWITCH_LABEL_R = 52.0     # OFF / ON label centre radius on the 225 / 315 deg pointer rays
 DIAL_MIN, DIAL_MAX = 135.0, 405.0
 TICK_R0, TICK_R1 = 36.5, 42.0        # minor ticks (design px from knob centre)
 MAJOR_R0, MAJOR_R1 = 35.5, 45.0
@@ -385,18 +392,21 @@ def draw_dials():
     layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
 
-    # labels (engraved, big)
+    # labels (engraved, big) — right above the top tick numerals
     for name, cx, cy, vmin, vmax, ticks, unit in KNOBS:
-        engrave_text(d, (cx, 362), name, 14.5, anchor='mm')
+        engrave_text(d, (cx, KNOB_LABEL_Y), name, 14.5, anchor='mm')
         engrave_text(d, (cx, 568), unit, 12.0, anchor='mm')
 
-    # switch labels (engraved) + OFF / ON
+    # switch labels (engraved) + OFF / ON — right above the OFF / ON labels
+    # (design y is down: 225 deg = up-left = OFF, 315 deg = up-right = ON; the white
+    #  pointer bar of the live rotary switch sits on these exact rays)
     SWITCHES = [(104, 512, 'BYPASS'), (1172, 512, 'LOW-LATENCY')]
     for cx, cy, name in SWITCHES:
-        engrave_text(d, (cx, 362), name, 13.5, anchor='mm')
-        # OFF at 225 deg, ON at 315 deg (radius 52 from the switch centre)
-        ox, oy = cx + 52.0 * math.cos(math.radians(225.0)), cy + 52.0 * math.sin(math.radians(225.0))
-        nx, ny = cx + 52.0 * math.cos(math.radians(315.0)), cy + 52.0 * math.sin(math.radians(315.0))
+        engrave_text(d, (cx, SWITCH_LABEL_Y), name, 13.5, anchor='mm')
+        ox = cx + SWITCH_LABEL_R * math.cos(math.radians(225.0))
+        oy = cy + SWITCH_LABEL_R * math.sin(math.radians(225.0))
+        nx = cx + SWITCH_LABEL_R * math.cos(math.radians(315.0))
+        ny = cy + SWITCH_LABEL_R * math.sin(math.radians(315.0))
         engrave_text(d, (ox, oy), 'OFF', 13.0, anchor='mm')
         engrave_text(d, (nx, ny), 'ON', 13.0, anchor='mm')
 

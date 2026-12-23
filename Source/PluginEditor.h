@@ -29,11 +29,13 @@
         5 black keys (C# D# F# G# A#) overlapping on top (black keys hit-test
         first). Lit white = ivory/gold glow, lit black = amber/gold indicator;
         unlit = dark slate / matte black. Click toggles note0..note11.
-      * the five WA-2A style knobs (black bakelite pointer skirt + white line +
+      * the four WA-2A style knobs (black bakelite pointer skirt + white line +
         brushed silver centre cap + fine black tick ring printed on the plate):
-        RETUNE SPEED, HUMANIZE, FLEX / VIBRATO, FORMANT, MIX.
+        RETUNE SPEED, HUMANIZE, FLEX / VIBRATO, FORMANT, evenly spaced and
+        symmetric around the panel centre (there is NO mix knob: the engine is
+        always 100 % wet).
         Ctrl/Cmd + left click snaps the knob to 0 (formal parameter gesture),
-        double click resets to the printed default (50 / 0 / 0 / 0 / 100).
+        double click resets to the printed default (50 / 0 / 0 / 0).
       * the two black bakelite rotary OFF/ON switches (BYPASS, LOW-LATENCY)
         with a rotating ridge bar + white indicator line, OFF and ON engraved
         on the plate; the red jewel pilot lamp and the green LOW-LATENCY LED.
@@ -72,8 +74,11 @@ private:
 
     /** Black bakelite rotary OFF/ON switch: a round knob with a raised ridge bar
         and white indicator line that rotates between OFF (up-left, 225 deg) and
-        ON (up-right, 315 deg). Click toggles; the rotation is animated by the
-        editor timer. */
+        ON (up-right, 315 deg) — exactly the rays of the engraved OFF / ON labels
+        on the plate (which sit at radius 52 on those same 225 / 315 deg rays).
+        Click toggles; the rotation is animated by the editor timer.
+          BYPASS      : OFF (225 deg, red jewel lit = corrector active) / ON (315 deg, dry)
+          LOW-LATENCY : ON  (315 deg, green LED lit)                   / OFF (225 deg) */
     class ToggleSwitch final : public juce::Button
     {
     public:
@@ -156,11 +161,11 @@ private:
     static constexpr float kDialMinDeg       = 135.0f;
     static constexpr float kDialMaxDeg       = 405.0f;
     static constexpr float kKnobY            = 480.0f;
-    static constexpr float kRetuneX          = 236.0f;
-    static constexpr float kHumanizeX        = 436.0f;
-    static constexpr float kVibratoX         = 636.0f;
-    static constexpr float kFormantX         = 836.0f;
-    static constexpr float kMixX             = 1036.0f;
+    // four knobs evenly spaced (220 px) and symmetric about the panel centre x = 640
+    static constexpr float kRetuneX          = 310.0f;
+    static constexpr float kHumanizeX        = 530.0f;
+    static constexpr float kVibratoX         = 750.0f;
+    static constexpr float kFormantX         = 970.0f;
 
     // Rotary switches / lamps (black bakelite OFF/ON)
     static constexpr float kToggleBox        = 96.0f;
@@ -223,14 +228,14 @@ private:
 
     juce::Image backgroundImage, signatureImage;
 
-    std::unique_ptr<KnobSlider> retuneKnob, humanizeKnob, vibratoKnob, formantKnob, mixKnob;
+    std::unique_ptr<KnobSlider> retuneKnob, humanizeKnob, vibratoKnob, formantKnob;
     std::unique_ptr<ToggleSwitch> bypassSwitch, lowLatencySwitch;
     std::array<std::unique_ptr<KeyToggle>, kNumKeys> keyToggles;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>, kNumKeys> keyAttachments;
     std::unique_ptr<SelectorControl> inputTypeSel, keySel, scaleSel, refPitchSel;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> retuneAttachment, humanizeAttachment,
-                                                                           vibratoAttachment, formantAttachment, mixAttachment;
+                                                                           vibratoAttachment, formantAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment, lowLatencyAttachment;
     std::unique_ptr<juce::ComponentBoundsConstrainer> aspectConstrainer;
 
